@@ -6,6 +6,8 @@
       权限策略：全功能免费、完全离线，不申请 INTERNET，不接入任何支付/统计 SDK。
       本文件白名单之外的权限一律不得新增；CI 脚本会做断言。
     -->
+    <!-- 依赖库仍可能声明 INTERNET；显式移除，确保包里没有任何联网能力 -->
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.VIBRATE" />
