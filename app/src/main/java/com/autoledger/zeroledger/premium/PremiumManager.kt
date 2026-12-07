@@ -1,25 +1,20 @@
 package com.autoledger.zeroledger.premium
 
-import android.app.Activity
-import com.autoledger.zeroledger.data.db.EntitlementDao
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOf
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** 功能门禁：高级版功能全部通过这里判断 */
+/**
+ * 全功能免费。
+ *
+ * 历史版本里这里承担高级版门禁与支付网关，现在产品决策改为「取消功能分级、
+ * 所有内容免费开放」，因此不再读取授权表、不再依赖任何支付 SDK。
+ * 类名保留仅为兼容既有注入点，observePremium() 恒为 true。
+ */
 @Singleton
-class PremiumManager @Inject constructor(
-    private val gateway: BillingGateway,
-    private val dao: EntitlementDao
-) {
-    fun observePremium(): Flow<Boolean> = dao.observe("premium").map { e ->
-        e?.active == true && (e.expiresAt == null || e.expiresAt!! > System.currentTimeMillis())
-    }
+class PremiumManager @Inject constructor() {
+    fun observePremium(): Flow<Boolean> = flowOf(true)
 
-    suspend fun isPremium(): Boolean = gateway.isPremium()
-    suspend fun restore(): Boolean = gateway.restore()
-    suspend fun launchPurchase(activity: Activity): Result<Boolean> = gateway.launchPurchase(activity)
-    suspend fun activateWithCode(code: String): Result<Boolean> = gateway.activateWithCode(code)
-    fun purchaseUiKind(): PurchaseUiKind = gateway.purchaseUiKind()
+    suspend fun isPremium(): Boolean = true
 }

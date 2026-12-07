@@ -152,7 +152,7 @@ data class PowerStatEntity(
     val avgParseMs: Long = 0
 )
 
-/** MONTHLY / YEARLY 支出限额，高级版功能 */
+/** MONTHLY / YEARLY 支出限额（全部免费） */
 @Entity(tableName = "budget_limits", indices = [Index(value = ["period", "year", "month"], unique = true)])
 data class BudgetLimitEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -164,7 +164,7 @@ data class BudgetLimitEntity(
     val enabled: Boolean = true
 )
 
-/** 目标攒钱计划，高级版功能 */
+/** 目标攒钱计划（全部免费） */
 @Entity(tableName = "savings_goals")
 data class SavingsGoalEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -176,7 +176,7 @@ data class SavingsGoalEntity(
     val archived: Boolean = false
 )
 
-/** 高级版授权状态 */
+/** 历史授权状态表；现在全部功能免费，仅保留以兼容既有数据库版本 */
 @Entity(tableName = "entitlements")
 data class EntitlementEntity(
     @PrimaryKey val key: String,

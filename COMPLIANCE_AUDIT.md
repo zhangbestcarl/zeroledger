@@ -12,7 +12,7 @@
 |---|---|---|---|
 | 1 | `PremiumViewModel.setBudget` 对 `Flow` 调用 `.value` | **编译失败** | 改为 DAO `find(period,year,month)` 查询 |
 | 2 | 设置限额时 `@Upsert` 撞 `unique index(period,year,month)` | 第二次保存限额崩溃 | 先按业务键查已有记录再 upsert |
-| 3 | 设置页两个通道开关只写 DataStore，**不申请系统权限、不跳转设置页** | 用户开了开关功能仍不生效，且无任何提示 | 新增 `GrantRow`，实时读系统授权状态 + 跳转系统设置；play flavor 先动态启用组件 |
+| 3 | 设置页两个通道开关只写 DataStore，**不申请系统权限、不跳转设置页** | 用户开了开关功能仍不生效，且无任何提示 | 改为 `CaptureChannelCard`：实时读真实授权状态、一步直达系统页、附 ROM 差异引导；首页同步显示状态 |
 | 4 | 无障碍 / 通知白名单只有 3 个支付 App + 3 个短信包 | 银行 App 全部识别不到 | 补 8 家银行包名，三处（常量 / manifest / rules.json）同步 |
 | 5 | 每次解析都 `Regex(pattern)` 重新编译 | 单次解析耗时超标（目标 <15ms） | 正则预编译 + 无覆盖时复用 `RuleSet` 单例 |
 | 6 | 对账报告只显示头部，不显示差异条目 | 用户看不到「缺失/重复/金额不符」 | 点击报告弹出差异明细对话框 |
@@ -43,20 +43,21 @@ run `47761330691` 全绿（13 个步骤全部 success），产出：
 体积主要来自 ML Kit bundled 中文模型与 4 个 ABI 的 `libsqlcipher.so`（arm64-v8a / armeabi-v7a / x86 / x86_64）。
 若只需真机安装，可在 `defaultConfig` 加 `ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }` 省掉约 11 MB。
 
-CI 实测放行的权限（两个 flavor 完全一致，cn 版无 `BILLING`）：
+最新决策：**取消功能分级，全部功能免费开放**。已移除 Play Billing 与授权码依赖，
+Manifest 不再申请 `INTERNET`。CI 上一版实测放行的权限（新版本预计更少）：
 
 ```
-INTERNET, POST_NOTIFICATIONS, USE_BIOMETRIC, VIBRATE, RECEIVE_BOOT_COMPLETED,
-WAKE_LOCK, FOREGROUND_SERVICE, ACCESS_NETWORK_STATE, com.android.vending.BILLING(仅 play)
+INTERNET(已移除), POST_NOTIFICATIONS, USE_BIOMETRIC, VIBRATE, RECEIVE_BOOT_COMPLETED,
+WAKE_LOCK, FOREGROUND_SERVICE, ACCESS_NETWORK_STATE, com.android.vending.BILLING(已移除)
 ```
 
 其中 `WAKE_LOCK` / `FOREGROUND_SERVICE` / `ACCESS_NETWORK_STATE` 由 WorkManager 注入，
-`BILLING` 由 Play Billing 注入，`<applicationId>.<flavor>.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`
-是 AGP 为 targetSdk 33+ 动态广播自行生成的签名级权限——都不构成对外索取。
+`<applicationId>.<flavor>.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` 是 AGP 为 targetSdk 33+
+动态广播自行生成的签名级权限——都不构成对外索取。
 **`READ_SMS` / `RECEIVE_SMS` / `READ_CALL_LOG` / `QUERY_ALL_PACKAGES` 均不存在**，与设计约束一致。
 
-仍未覆盖的部分：**尚未在真机上跑过**，三个采集通道（通知监听 / 无障碍节点树 / OCR 兜底）的
-实际识别率、功耗与省电策略表现需真机验证；`cn` flavor 的 `LICENSE_ENDPOINT` 仍是占位地址。
+仍未覆盖的部分：三个采集通道（通知监听 / 无障碍节点树 / OCR 兜底）的实际识别率、功耗
+与省电策略需持续真机验证。
 
 ---
 
@@ -69,11 +70,11 @@ WAKE_LOCK, FOREGROUND_SERVICE, ACCESS_NETWORK_STATE, com.android.vending.BILLING
 | 隐私政策与收集清单 | **高** | 必须有可访问的隐私政策 URL、第三方 SDK 清单、权限用途说明 | 已内置同意页；仍需把政策全文放到公网 URL 供商店填写 |
 | 银行 App 无障碍风控 | **中高** | 部分银行 App 检测到无障碍服务会提示风险甚至限制功能 | 产品文案明确「仅读支付结果页」；不承诺 100% 银行覆盖 |
 | 读取短信通知内容 | **中** | 未申请 READ_SMS，但实质读取短信文案，监管口径可能关注 | 白名单只含短信 App 的通知，不读会话列表；隐私政策单独说明 |
-| 支付合规 | **中** | Play 需开发者+商户账号；国内需支付通道与对应资质 | cn 版授权码方案需自建服务，注意留存交易凭证 |
+| 支付合规 | **无** | 已取消付费分级与内购，全部功能免费，无支付/授权服务 | 商店配置中不要填写任何内购商品 |
 | 金融牌照 | **低** | 仅个人记账，不碰资金、不做代收付，不构成支付业务 | 宣传语避免「理财」「金融服务」等表述 |
 | 数据出境 | **无** | 全部本地存储，无服务器 | — |
 | 未成年人保护 | **低** | 非社交/游戏类，无充值抽卡 | 商店分级如实填写 |
-| 「终身版」表述 | **低** | 一次性商品可标永久，但不应承诺「永久免费更新」 | 文案改为「一次购买，永久使用」 |
+| 「免费」表述 | **低** | 已全功能免费，但商店文案不应承诺永久不变更 | 统一写「全部功能免费开放，无内购」 |
 
 ---
 
@@ -105,10 +106,10 @@ WAKE_LOCK, FOREGROUND_SERVICE, ACCESS_NETWORK_STATE, com.android.vending.BILLING
 - [ ] 完成 App 备案（工信部）
 - [ ] 申请软件著作权（国内商店多数要求）
 - [ ] 准备公网可访问的隐私政策页面
-- [ ] 准备用户协议与退款政策（19.9 元终身版）
+- [ ] 准备用户协议（全功能免费、无退款场景）
 
 **商店配置类**
-- [ ] Play Console：创建一次性商品 `premium_lifetime`，定价 ¥19.90
+- [ ] Play Console：不要创建任何内购商品（全功能免费）
 - [ ] Play Console：填写 Accessibility API 声明 + 录制演示视频
 - [ ] Play Console：数据安全表单（声明本地存储、不收集）
 - [ ] 国内商店：无障碍权限用途说明、权限清单
@@ -119,9 +120,9 @@ WAKE_LOCK, FOREGROUND_SERVICE, ACCESS_NETWORK_STATE, com.android.vending.BILLING
 - [ ] 真机验证：银行 App（FLAG_SECURE）不崩溃、落待确认
 - [ ] 真机验证：双通道同笔交易只入库一条
 - [ ] 配置正式签名 keystore（环境变量注入，勿入库）
-- [ ] cn 版替换 `LICENSE_ENDPOINT` 为真实授权服务
+- [ ] 移除全部支付/授权代码后重新跑一遍权限白名单断言
 
 **文案类**
-- [ ] 把「终身」改为「一次购买，永久使用」
+- [ ] 统一使用「全部功能免费开放，无内购、无联网」
 - [ ] 隐私政策明确：读什么、不读什么、存哪里、如何删除
 - [ ] 避免「理财」「金融服务」「官方合作」等表述

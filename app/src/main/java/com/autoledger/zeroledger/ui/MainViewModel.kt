@@ -80,6 +80,11 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch { DbHealth.probe(repository.rawDatabase()) }
     }
 
+    fun dismissDbIssue() {
+        DbHealth.clearReport()
+        DbHealth.clear()
+    }
+
     val powerStats = repository.observePower()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 

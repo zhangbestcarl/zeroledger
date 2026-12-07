@@ -31,7 +31,7 @@ class ReconcileWorker @AssistedInject constructor(
     }
 }
 
-/** 高级版：每日检查支出限额，超阈值发本地通知（不联网） */
+/** 每日检查支出限额，超阈值发本地通知（不联网，功能免费） */
 @HiltWorker
 class BudgetAlertWorker @AssistedInject constructor(
     @Assisted context: Context,

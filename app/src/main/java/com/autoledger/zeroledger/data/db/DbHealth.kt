@@ -47,6 +47,10 @@ object DbHealth {
         _probeReport.value = text
     }
 
+    fun clearReport() {
+        _probeReport.value = null
+    }
+
     /**
      * 主动跑一次真实查询，把整条链路（加载 so → 打开加密库 → 建表 → 查询）走通。
      *

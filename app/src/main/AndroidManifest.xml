@@ -3,11 +3,9 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <!--
-      权限策略（用户已确认的豁免）：
-      INTERNET —— 唯一联网用途是高级版购买/授权校验；记账主链路完全离线。
+      权限策略：全功能免费、完全离线，不申请 INTERNET，不接入任何支付/统计 SDK。
       本文件白名单之外的权限一律不得新增；CI 脚本会做断言。
     -->
-    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -98,12 +96,9 @@
         </provider>
 
         <!--
-          必须移除 WorkManager 的默认初始化器。
-          androidx.startup.InitializationProvider 是 ContentProvider，在
-          Application.onCreate()（也就是 Hilt 注入 Application 字段）之前就会执行；
-          它一旦去读 Configuration.Provider，此时 lateinit 的 workerFactory 还没赋值，
-          会抛 UninitializedPropertyAccessException，应用启动即闪退。
-          移除后 WorkManager 改为首次 getInstance() 时才初始化，那时依赖已就绪。
+          移除 WorkManager 默认初始化器：它的 create() 只会用默认 Configuration
+          初始化，不带 HiltWorkerFactory，@HiltWorker 的 Worker 运行时创建会失败。
+          改由 ZeroLedgerApp.onCreate() 手动 initialize(this, workManagerConfiguration)。
         -->
         <provider
             android:name="androidx.startup.InitializationProvider"

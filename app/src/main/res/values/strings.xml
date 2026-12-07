@@ -10,6 +10,5 @@
     <string name="permission_notification">通知读取权限</string>
     <string name="permission_accessibility">无障碍读取权限</string>
     <string name="pending_confirm">待确认</string>
-    <string name="premium_unlock">解锁高级版 ¥19.90</string>
-    <string name="premium_active">高级版已激活</string>
+    <string name="all_features_free">全部功能免费开放 · 无内购 · 无联网</string>
 </resources>

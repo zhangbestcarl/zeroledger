@@ -1,6 +1,7 @@
 package com.autoledger.zeroledger.data.db
 
 import android.content.Context
+import android.util.Log
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -74,10 +75,12 @@ abstract class LedgerDatabase : RoomDatabase() {
                         // 这两句只是性能调优，不能因为它们失败就让整个数据库打不开——
                         // 某些 SQLCipher/文件系统组合下切换 journal_mode 会抛异常，
                         // 那样会把首次查询连带打死，现象就是启动即闪退。
+                        // 注意：这里失败绝不能调用 DbHealth.record()——调优失败不等于数据库坏了，
+                        // 否则会凭空弹出一个"数据库未能正常打开"的红色横幅（实测踩过）。
                         runCatching { db.execSQL("PRAGMA journal_mode=WAL") }
-                            .onFailure { DbHealth.record("onOpen:wal", it) }
+                            .onFailure { Log.w("LedgerDatabase", "WAL 调优跳过：${it.message}") }
                         runCatching { db.execSQL("PRAGMA synchronous=NORMAL") }
-                            .onFailure { DbHealth.record("onOpen:synchronous", it) }
+                            .onFailure { Log.w("LedgerDatabase", "synchronous 调优跳过：${it.message}") }
                     }
                 })
                 // version 1 为基线；后续升级在此追加显式 Migration，禁止破坏性迁移

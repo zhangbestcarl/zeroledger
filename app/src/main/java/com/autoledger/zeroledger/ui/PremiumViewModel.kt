@@ -1,9 +1,7 @@
 package com.autoledger.zeroledger.ui
 
-import android.app.Activity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.autoledger.zeroledger.data.db.BudgetDao
 import com.autoledger.zeroledger.data.db.BudgetLimitEntity
 import com.autoledger.zeroledger.data.db.LedgerDatabase
 import com.autoledger.zeroledger.data.db.SavingsGoalEntity
@@ -20,6 +18,10 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+/**
+ * 历史上是高级版功能的数据模型，现在全部功能免费开放。
+ * 类名保留是为了不改调用点；购买/激活/恢复入口已全部移除。
+ */
 @HiltViewModel
 class PremiumViewModel @Inject constructor(
     private val premium: PremiumManager,
@@ -30,8 +32,9 @@ class PremiumViewModel @Inject constructor(
     private val repository: LedgerRepository
 ) : ViewModel() {
 
+    /** 恒为 true：界面不再需要付费门禁 */
     val isPremium = premium.observePremium()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
     val budgets = db.budgetDao().observeEnabled()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -45,30 +48,7 @@ class PremiumViewModel @Inject constructor(
     private val _message = MutableSharedFlow<String>()
     val message = _message.asSharedFlow()
 
-    /** 某次对账报告的差异明细 */
     fun items(reportId: Long) = db.reconcileDao().observeItems(reportId)
-
-    fun purchaseUiKind() = premium.purchaseUiKind()
-
-    fun purchase(activity: Activity) {
-        viewModelScope.launch {
-            val result = premium.launchPurchase(activity)
-            _message.emit(if (result.getOrDefault(false)) "购买已发起，请完成支付" else "暂时无法发起购买")
-        }
-    }
-
-    fun activate(code: String) {
-        viewModelScope.launch {
-            val ok = premium.activateWithCode(code).getOrDefault(false)
-            _message.emit(if (ok) "高级版已激活" else "授权码无效或服务不可用")
-        }
-    }
-
-    fun restore() {
-        viewModelScope.launch {
-            _message.emit(if (premium.restore()) "已恢复购买" else "未找到已购买记录")
-        }
-    }
 
     fun setBudget(period: String, year: Int, month: Int, limitCents: Long) {
         viewModelScope.launch {
