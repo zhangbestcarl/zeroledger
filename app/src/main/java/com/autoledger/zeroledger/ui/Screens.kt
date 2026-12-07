@@ -65,6 +65,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.autoledger.zeroledger.data.db.DbHealth
 import com.autoledger.zeroledger.data.db.TransactionEntity
 import com.autoledger.zeroledger.data.db.TxChannel
 import java.math.BigDecimal
@@ -94,7 +95,6 @@ fun AppNavigation(
 ) {
     val vm: MainViewModel = hiltViewModel()
     var tab by remember { mutableStateOf(0) }
-    val pendingCount by vm.pendingCount.collectAsState(0)
     val context = LocalContext.current
     var shareText by remember { mutableStateOf<String?>(null) }
     // 每次磁贴/小组件触发快速记账就 +1，TodayScreen 以它为 key 打开对话框
@@ -112,11 +112,17 @@ fun AppNavigation(
         }
     }
 
-    // 合规要求：未同意隐私政策前不进入主界面、不采集任何数据
+    // 合规要求：未同意隐私政策前不进入主界面、不采集任何数据。
+    // 注意这里也是数据库的第一道闸门——数据库查询流放在闸门之后订阅，
+    // 未同意前不会去打开加密库、也不会产生任何本地读写。
     if (!appSettings.privacyAccepted) {
         PrivacyConsentScreen(onAccept = { vm.setPrivacyAccepted(true) })
         return
     }
+
+    val pendingCount by vm.pendingCount.collectAsState(0)
+    val dbIssue by vm.dbIssue.collectAsState()
+    val probeReport by vm.probeReport.collectAsState()
 
     Scaffold(
         topBar = { TopAppBar(title = { Text("零账 · 自动记账") }) },
@@ -146,6 +152,7 @@ fun AppNavigation(
         }
     ) { padding ->
         Column(modifier = Modifier.padding(padding).fillMaxSize()) {
+            DbIssueBanner(issue = dbIssue, report = probeReport, onRetry = { vm.probeDatabase() })
             when (tab) {
                 0 -> TodayScreen(vm, quickAddKey)
                 1 -> LedgerScreen(vm)
@@ -761,5 +768,56 @@ fun CrashReportScreen(text: String, onDismiss: () -> Unit) {
         }
         Spacer(Modifier.height(10.dp))
         Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("清除并继续使用") }
+    }
+}
+
+/**
+ * 数据库异常提示条。
+ *
+ * 有异常或探针结果时出现在主界面顶部，把"为什么用不了"直接写给人看：
+ * 不需要连电脑抓 logcat，截屏即可。没有异常时完全不占位置。
+ */
+@Composable
+private fun DbIssueBanner(issue: DbHealth.Issue?, report: String?, onRetry: () -> Unit) {
+    if (issue == null && report == null) return
+    var showDetail by remember { mutableStateOf(false) }
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Text(
+                "数据库未能正常打开",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                issue?.let { "${it.stage}：${it.message}" } ?: (report ?: ""),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+            Spacer(Modifier.height(6.dp))
+            Row {
+                TextButton(onClick = onRetry) { Text("重新连接") }
+                TextButton(onClick = { showDetail = true }) { Text("查看详情") }
+            }
+        }
+    }
+    if (showDetail) {
+        val detail = buildString {
+            issue?.let { append(it.detail) }
+            report?.let { if (isNotEmpty()) append("\n\n"); append(it) }
+        }.ifBlank { "暂无详情" }
+        AlertDialog(
+            onDismissRequest = { showDetail = false },
+            title = { Text("数据库诊断") },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    Text(detail, style = MaterialTheme.typography.labelSmall)
+                }
+            },
+            confirmButton = { TextButton(onClick = { showDetail = false }) { Text("关闭") } }
+        )
     }
 }

@@ -10,6 +10,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.content.ContextCompat
 import com.autoledger.zeroledger.data.db.CaptureSource
+import com.autoledger.zeroledger.data.db.DbHealth
 import com.autoledger.zeroledger.data.db.TxChannel
 import com.autoledger.zeroledger.data.parser.RawCapture
 import com.autoledger.zeroledger.data.parser.RuleEngine
@@ -64,26 +65,33 @@ class LedgerAccessibilityService : AccessibilityService() {
         val channel = LedgerNotificationListenerService.channelFor(pkg)
 
         scope.launch {
-            val screenshot: Bitmap? = if (needOcr) captureScreenshot() else null
-            var finalText = nodeText
-            if (screenshot != null) {
-                runCatching { ocrEngine.recognize(screenshot) }
-                    .onSuccess { ocrText -> finalText = "$nodeText $ocrText" }
-                    .onFailure { ex -> Log.w("A11yCapture", "OCR failed: ${ex.message}") }
-                screenshot.recycle()
-                repository.recordOcrCall()
-            }
-            // 截图失败时 finalText 只有节点文本，解析引擎拿不到金额 →
-            // 自动落 candidate 队列并进入待确认，绝不猜测金额。
-            repository.ingest(
-                RawCapture(
-                    source = CaptureSource.ACCESSIBILITY,
-                    channel = channel,
-                    packageName = sourcePkg,
-                    text = finalText,
-                    capturedAt = capturedAt
+            // 采集链路同样会把异常送进数据库层：数据库不可用时不能让无障碍服务
+            // 连带把整个进程带走（否则用户看到的是"开了无障碍就闪退"）
+            runCatching {
+                val screenshot: Bitmap? = if (needOcr) captureScreenshot() else null
+                var finalText = nodeText
+                if (screenshot != null) {
+                    runCatching { ocrEngine.recognize(screenshot) }
+                        .onSuccess { ocrText -> finalText = "$nodeText $ocrText" }
+                        .onFailure { ex -> Log.w("A11yCapture", "OCR failed: ${ex.message}") }
+                    screenshot.recycle()
+                    repository.recordOcrCall()
+                }
+                // 截图失败时 finalText 只有节点文本，解析引擎拿不到金额 →
+                // 自动落 candidate 队列并进入待确认，绝不猜测金额。
+                repository.ingest(
+                    RawCapture(
+                        source = CaptureSource.ACCESSIBILITY,
+                        channel = channel,
+                        packageName = sourcePkg,
+                        text = finalText,
+                        capturedAt = capturedAt
+                    )
                 )
-            )
+            }.onFailure { ex ->
+                Log.w("A11yCapture", "ingest failed: ${ex}")
+                DbHealth.record("a11y:ingest", ex)
+            }
         }
     }
 

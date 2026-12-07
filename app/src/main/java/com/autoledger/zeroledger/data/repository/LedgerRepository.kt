@@ -7,6 +7,7 @@ import com.autoledger.zeroledger.data.db.AuditLogEntity
 import com.autoledger.zeroledger.data.db.CandidateDao
 import com.autoledger.zeroledger.data.db.CandidateEntity
 import com.autoledger.zeroledger.data.db.CaptureSource
+import com.autoledger.zeroledger.data.db.DbHealth
 import com.autoledger.zeroledger.data.db.LedgerDatabase
 import com.autoledger.zeroledger.data.db.PowerStatEntity
 import com.autoledger.zeroledger.data.db.RuleDao
@@ -21,6 +22,7 @@ import com.autoledger.zeroledger.data.parser.RuleEngine
 import com.autoledger.zeroledger.data.parser.RuleSet
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -235,13 +237,43 @@ class LedgerRepository @Inject constructor(
         }
     }
 
-    fun observeRecent(limit: Int = 100): Flow<List<TransactionEntity>> = txDao.observeRecent(limit)
-    fun observeRange(from: Long, to: Long): Flow<List<TransactionEntity>> = txDao.observeRange(from, to)
-    fun observePending(): Flow<List<TransactionEntity>> = txDao.observePending()
-    fun observePendingCount(): Flow<Int> = txDao.observePendingCount()
-    fun observeExpenseSum(from: Long, to: Long): Flow<Long> = txDao.observeExpenseSum(from, to)
-    fun observeIncomeSum(from: Long, to: Long): Flow<Long> = txDao.observeIncomeSum(from, to)
-    fun observePower(): Flow<List<PowerStatEntity>> = powerDao.observeRecent()
+    /**
+     * Room 的查询流会在首个收集者到来时才真正打开数据库。
+     * 一旦打开失败（加密库、口令、原生库任一环节），异常会顺着 Flow 抛到
+     * Compose 的收集协程里，直接杀掉进程——现象就是"闪退，且没有任何信息"。
+     *
+     * 统一在这里兜住：记录异常并把界面降级成空数据，让应用还能进得去、还能把
+     * 失败原因显示出来。修好之后再清掉这条记录。
+     */
+    private fun <T> guarded(tag: String, fallback: T, upstream: Flow<T>): Flow<T> =
+        upstream.catch { t ->
+            DbHealth.record(tag, t)
+            emit(fallback)
+        }
+
+    fun observeRecent(limit: Int = 100): Flow<List<TransactionEntity>> =
+        guarded("observeRecent", emptyList(), txDao.observeRecent(limit))
+
+    fun observeRange(from: Long, to: Long): Flow<List<TransactionEntity>> =
+        guarded("observeRange", emptyList(), txDao.observeRange(from, to))
+
+    fun observePending(): Flow<List<TransactionEntity>> =
+        guarded("observePending", emptyList(), txDao.observePending())
+
+    fun observePendingCount(): Flow<Int> =
+        guarded("observePendingCount", 0, txDao.observePendingCount())
+
+    fun observeExpenseSum(from: Long, to: Long): Flow<Long> =
+        guarded("observeExpenseSum", 0L, txDao.observeExpenseSum(from, to))
+
+    fun observeIncomeSum(from: Long, to: Long): Flow<Long> =
+        guarded("observeIncomeSum", 0L, txDao.observeIncomeSum(from, to))
+
+    fun observePower(): Flow<List<PowerStatEntity>> =
+        guarded("observePower", emptyList(), powerDao.observeRecent())
+    /** 仅供诊断探针使用：直接把 RoomDatabase 交出去跑一次真实打开 */
+    fun rawDatabase(): LedgerDatabase = db
+
     suspend fun search(q: String): List<TransactionEntity> = txDao.search(q)
     suspend fun count(): Int = txDao.count()
     suspend fun allForExport(): List<TransactionEntity> = txDao.getAll()

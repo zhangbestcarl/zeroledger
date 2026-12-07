@@ -40,14 +40,19 @@ class ZeroLedgerApp : Application(), Configuration.Provider {
         super.onCreate()
         // 先装崩溃落盘，后面任何异常都能在下次启动时看到堆栈
         CrashLog.install(this)
+        // 每轮冷启动重置轨迹；原生崩溃不留 Java 堆栈，只能靠这些标记反推死在哪个阶段
+        CrashLog.beginBoot(this)
+        CrashLog.stage(this, "app.onCreate")
         // manifest 里已移除默认的 WorkManagerInitializer（它只会用默认配置初始化，
         // 不带 HiltWorkerFactory，@HiltWorker 的 Worker 到运行时会创建失败），
         // 因此这里必须自己初始化一次，且要早于任何 getInstance 调用。
         runCatching { WorkManager.initialize(this, workManagerConfiguration) }
             .onFailure { Log.w(TAG, "WorkManager initialize failed: ${it.message}", it) }
+        CrashLog.stage(this, "app.workManager")
         // 排程失败不能拖垮启动
         runCatching { scheduleDailyJobs() }
             .onFailure { Log.w(TAG, "scheduleDailyJobs failed: ${it.message}", it) }
+        CrashLog.stage(this, "app.scheduled")
     }
 
     private fun scheduleDailyJobs() {

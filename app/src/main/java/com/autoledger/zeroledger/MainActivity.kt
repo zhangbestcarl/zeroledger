@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,12 +38,24 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.stage(this, "activity.onCreate")
         launchRequest.value = parse(intent)
         setContent {
             ZeroLedgerTheme {
+                // 组合成功即视为启动成功；原生崩溃不会留下 Java 堆栈，
+                // 只能靠"上一次有没有走到这里"来判断
+                LaunchedEffect(Unit) { CrashLog.stage(this@MainActivity, CrashLog.READY_MARK) }
                 // 有上次崩溃记录就先只显示崩溃页：它不创建 ViewModel、不打开数据库，
                 // 所以即使主界面必崩，这一页也能稳定显示出来给人截图。
-                var crashText by remember { mutableStateOf(CrashLog.read(this@MainActivity)) }
+                var crashText by remember {
+                    mutableStateOf(
+                        CrashLog.read(this@MainActivity)
+                            ?: CrashLog.abnormalTrail?.let { trail ->
+                                "上次启动没有走到界面，且没有 Java 异常堆栈——\n" +
+                                    "通常是原生库崩溃或进程被系统杀掉。\n\n--- 启动轨迹 ---\n" + trail
+                            }
+                    )
+                }
                 val pendingCrash = crashText
                 if (pendingCrash != null) {
                     CrashReportScreen(

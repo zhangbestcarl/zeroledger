@@ -60,9 +60,14 @@ abstract class LedgerDatabase : RoomDatabase() {
                 .addCallback(object : Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) {
                         super.onOpen(db)
-                        // WAL 在加密库下同样生效；同步级别 NORMAL 降低功耗
-                        db.execSQL("PRAGMA journal_mode=WAL")
-                        db.execSQL("PRAGMA synchronous=NORMAL")
+                        // WAL 在加密库下同样生效；同步级别 NORMAL 降低功耗。
+                        // 这两句只是性能调优，不能因为它们失败就让整个数据库打不开——
+                        // 某些 SQLCipher/文件系统组合下切换 journal_mode 会抛异常，
+                        // 那样会把首次查询连带打死，现象就是启动即闪退。
+                        runCatching { db.execSQL("PRAGMA journal_mode=WAL") }
+                            .onFailure { DbHealth.record("onOpen:wal", it) }
+                        runCatching { db.execSQL("PRAGMA synchronous=NORMAL") }
+                            .onFailure { DbHealth.record("onOpen:synchronous", it) }
                     }
                 })
                 // version 1 为基线；后续升级在此追加显式 Migration，禁止破坏性迁移
