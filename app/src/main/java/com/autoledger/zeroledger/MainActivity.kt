@@ -6,7 +6,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.autoledger.zeroledger.ui.AppNavigation
+import com.autoledger.zeroledger.ui.CrashReportScreen
 import com.autoledger.zeroledger.ui.theme.ZeroLedgerTheme
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,12 +40,26 @@ class MainActivity : ComponentActivity() {
         launchRequest.value = parse(intent)
         setContent {
             ZeroLedgerTheme {
-                val request by launchRequest.collectAsState()
-                AppNavigation(
-                    initialShareText = request.shareText,
-                    initialQuickAdd = request.quickAdd,
-                    requestId = request.id
-                )
+                // 有上次崩溃记录就先只显示崩溃页：它不创建 ViewModel、不打开数据库，
+                // 所以即使主界面必崩，这一页也能稳定显示出来给人截图。
+                var crashText by remember { mutableStateOf(CrashLog.read(this@MainActivity)) }
+                val pendingCrash = crashText
+                if (pendingCrash != null) {
+                    CrashReportScreen(
+                        text = pendingCrash,
+                        onDismiss = {
+                            CrashLog.clear(this@MainActivity)
+                            crashText = null
+                        }
+                    )
+                } else {
+                    val request by launchRequest.collectAsState()
+                    AppNavigation(
+                        initialShareText = request.shareText,
+                        initialQuickAdd = request.quickAdd,
+                        requestId = request.id
+                    )
+                }
             }
         }
     }

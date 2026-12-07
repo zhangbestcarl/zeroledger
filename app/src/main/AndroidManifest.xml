@@ -96,5 +96,24 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!--
+          必须移除 WorkManager 的默认初始化器。
+          androidx.startup.InitializationProvider 是 ContentProvider，在
+          Application.onCreate()（也就是 Hilt 注入 Application 字段）之前就会执行；
+          它一旦去读 Configuration.Provider，此时 lateinit 的 workerFactory 还没赋值，
+          会抛 UninitializedPropertyAccessException，应用启动即闪退。
+          移除后 WorkManager 改为首次 getInstance() 时才初始化，那时依赖已就绪。
+        -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
     </application>
 </manifest>

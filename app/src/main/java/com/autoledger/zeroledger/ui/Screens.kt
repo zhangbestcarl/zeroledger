@@ -734,3 +734,32 @@ private fun diffTypeLabel(type: String): String = when (type) {
 
 private fun readText(context: Context, uri: Uri): String =
     context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+
+/**
+ * 崩溃现场页：有上次崩溃记录时先只显示它。
+ *
+ * 刻意做成独立页面而不是弹窗——它不创建 ViewModel、不碰数据库、不订阅任何 Flow，
+ * 因此即使主界面在打开数据库时必崩，这一页也能稳定显示出来让人截图。
+ */
+@Composable
+fun CrashReportScreen(text: String, onDismiss: () -> Unit) {
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+        Text("上次启动异常", style = MaterialTheme.typography.titleLarge)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "把这一页截图发给开发者即可定位问题。修好之后点下面的按钮继续使用。",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Spacer(Modifier.height(10.dp))
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+        ) {
+            Text(text, style = MaterialTheme.typography.labelSmall)
+        }
+        Spacer(Modifier.height(10.dp))
+        Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("清除并继续使用") }
+    }
+}
