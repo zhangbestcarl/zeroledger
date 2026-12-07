@@ -8,12 +8,20 @@ import sys
 import xml.etree.ElementTree as ET
 
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+# 我们自己声明的权限 + 依赖库自动注入的权限（库没法不带，属于必要项）
 ALLOWED = {
-    "android.permission.INTERNET",
+    # 应用自身声明
+    "android.permission.INTERNET",              # 仅高级版购买/授权校验
     "android.permission.POST_NOTIFICATIONS",
     "android.permission.USE_BIOMETRIC",
     "android.permission.VIBRATE",
     "android.permission.RECEIVE_BOOT_COMPLETED",
+    # WorkManager 注入
+    "android.permission.WAKE_LOCK",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.ACCESS_NETWORK_STATE",
+    # Play Billing 注入（仅 play flavor 有）
+    "com.android.vending.BILLING",
 }
 FORBIDDEN = {
     "android.permission.READ_SMS",

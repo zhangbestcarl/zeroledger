@@ -13,6 +13,7 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.flow.first
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.Calendar
 
 /** 每日对账：重扫 candidate 队列。不联网、要求电量充足 */
@@ -38,52 +39,70 @@ class BudgetAlertWorker @AssistedInject constructor(
     private val db: LedgerDatabase
 ) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = try {
-        val cal = Calendar.getInstance()
-        val year = cal.get(Calendar.YEAR)
-        val month = cal.get(Calendar.MONTH) + 1
+        val prefs = applicationContext.getSharedPreferences("budget_alert", Context.MODE_PRIVATE)
         db.budgetDao().observeEnabled().first().forEach { budget ->
-            val (from, to) = if (budget.period == "MONTHLY") {
-                val start = Calendar.getInstance().apply {
-                    set(year, month - 1, 1, 0, 0, 0); set(Calendar.MILLISECOND, 0)
-                }.timeInMillis
-                val end = Calendar.getInstance().apply {
-                    set(year, month, 1, 0, 0, 0); set(Calendar.MILLISECOND, 0)
-                }.timeInMillis
-                start to end
-            } else {
-                val start = Calendar.getInstance().apply {
-                    set(year, 0, 1, 0, 0, 0); set(Calendar.MILLISECOND, 0)
-                }.timeInMillis
-                val end = Calendar.getInstance().apply {
-                    set(year + 1, 0, 1, 0, 0, 0); set(Calendar.MILLISECOND, 0)
-                }.timeInMillis
-                start to end
-            }
+            // 用预算行自身的 year/month 计算区间：预算表里可能同时存着多个月份的行，
+            // 若统一按"当前月"算，会把别的月份的额度也算到本月头上。
+            val (from, to) = rangeOf(budget.period, budget.year, budget.month)
             val spent = db.transactionDao().observeExpenseSum(from, to).first()
-            val threshold = (budget.limitCents * budget.alertThreshold).toLong()
-            if (spent >= threshold) {
-                notify("支出提醒", "${if (budget.period == "MONTHLY") "本月" else "本年"}已支出 ¥${
+
+            // 金额一律走 BigDecimal，避免 Long * Float 丢精度（限额可能上万，float 只有 24 位有效位）
+            val thresholdCents = BigDecimal.valueOf(budget.limitCents)
+                .multiply(BigDecimal.valueOf(budget.alertThreshold.toDouble()))
+                .setScale(0, RoundingMode.HALF_UP)
+                .toLong()
+            if (spent < thresholdCents) return@forEach
+
+            // 同一预算同一周期只提醒一次，否则每日巡检会天天弹
+            val dedupeKey = "notified_${budget.id}_${budget.year}_${budget.month}"
+            if (prefs.getBoolean(dedupeKey, false)) return@forEach
+            prefs.edit().putBoolean(dedupeKey, true).apply()
+
+            val pct = BigDecimal.valueOf(budget.alertThreshold.toDouble())
+                .multiply(BigDecimal.valueOf(100))
+                .setScale(0, RoundingMode.HALF_UP)
+                .toPlainString()
+            notify(
+                id = budget.id.toInt(),
+                title = "支出提醒",
+                body = "${if (budget.period == "MONTHLY") "本月" else "本年"}已支出 ¥${
                     BigDecimal(spent).movePointLeft(2).toPlainString()
-                }，已达限额 ${(budget.alertThreshold * 100).toInt()}%")
-            }
+                }，已达限额 $pct%"
+            )
         }
         Result.success()
     } catch (e: Exception) {
         Result.retry()
     }
 
-    private fun notify(title: String, body: String) {
+    /** 按预算周期取 [start, end) 区间；月预算用自然月，年预算用自然年。 */
+    private fun rangeOf(period: String, year: Int, month: Int): Pair<Long, Long> {
+        val monthly = period == "MONTHLY"
+        val start = Calendar.getInstance().apply {
+            clear()
+            if (monthly) set(year, month - 1, 1, 0, 0, 0) else set(year, Calendar.JANUARY, 1, 0, 0, 0)
+        }
+        val end = Calendar.getInstance().apply {
+            clear()
+            timeInMillis = start.timeInMillis
+        }
+        if (monthly) end.add(Calendar.MONTH, 1) else end.add(Calendar.YEAR, 1)
+        return start.timeInMillis to end.timeInMillis
+    }
+
+    private fun notify(id: Int, title: String, body: String) {
         val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channelId = "budget_alert"
         manager.createNotificationChannel(
-            NotificationChannel(channelId, "支出提醒", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(channelId, "支出提醒", NotificationManager.IMPORTANCE_DEFAULT)
         )
         manager.notify(
-            channelId.hashCode(),
+            id,
             NotificationCompat.Builder(applicationContext, channelId)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentTitle(title)
                 .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                 .setAutoCancel(true)
                 .build()
         )

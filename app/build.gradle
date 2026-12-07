@@ -99,6 +99,12 @@ android {
     // CI 脚本会校验合并 Manifest 中不存在白名单之外的权限。
 }
 
+// Room 导出 schema JSON，用于后续版本迁移校验；缺失时 Room 会在编译期告警
+ksp {
+    arg('room.schemaLocation', "$projectDir/schemas".toString())
+    arg('room.incremental', 'true')
+}
+
 dependencies {
     implementation 'androidx.core:core-ktx:1.15.0'
     implementation 'androidx.activity:activity-compose:1.10.0'

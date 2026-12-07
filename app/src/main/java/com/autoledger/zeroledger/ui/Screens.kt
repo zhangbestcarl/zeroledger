@@ -49,8 +49,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,15 +77,40 @@ private fun centsLabel(cents: Long): String = BigDecimal(cents).movePointLeft(2)
 private fun timeLabel(ts: Long): String =
     SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(ts))
 
+/** 快速记账与编辑共用的类别集合，与 rules.json 里的常用类别对齐 */
+private val QUICK_CATEGORIES = listOf("餐饮", "交通", "购物", "娱乐", "居家", "医疗", "转账", "其他")
+
+/** 用户输入的「元」文本转「分」，非法或非正数返回 0 */
+private fun yuanToCents(text: String): Long = runCatching {
+    BigDecimal(text.trim()).movePointRight(2).longValueExact()
+}.getOrDefault(0L)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppNavigation(initialShareText: String? = null) {
+fun AppNavigation(
+    initialShareText: String? = null,
+    initialQuickAdd: Boolean = false,
+    requestId: Long = 0L
+) {
     val vm: MainViewModel = hiltViewModel()
     var tab by remember { mutableStateOf(0) }
     val pendingCount by vm.pendingCount.collectAsState(0)
     val context = LocalContext.current
-    var shareText by remember { mutableStateOf(initialShareText) }
+    var shareText by remember { mutableStateOf<String?>(null) }
+    // 每次磁贴/小组件触发快速记账就 +1，TodayScreen 以它为 key 打开对话框
+    var quickAddKey by remember { mutableIntStateOf(0) }
     val appSettings by vm.appSettings.collectAsState()
+
+    // requestId 每次变化代表一次新的启动请求（含 App 已在前台时的 onNewIntent），
+    // 用 key 监听而不是初始化值，保证重复分享同一段文本也能再次弹窗。
+    LaunchedEffect(requestId) {
+        if (requestId == 0L) return@LaunchedEffect
+        if (!initialShareText.isNullOrBlank()) shareText = initialShareText
+        if (initialQuickAdd) {
+            tab = 0
+            quickAddKey += 1
+        }
+    }
 
     // 合规要求：未同意隐私政策前不进入主界面、不采集任何数据
     if (!appSettings.privacyAccepted) {
@@ -120,7 +147,7 @@ fun AppNavigation(initialShareText: String? = null) {
     ) { padding ->
         Column(modifier = Modifier.padding(padding).fillMaxSize()) {
             when (tab) {
-                0 -> TodayScreen(vm)
+                0 -> TodayScreen(vm, quickAddKey)
                 1 -> LedgerScreen(vm)
                 2 -> ReconcileScreen(vm, context)
                 3 -> SettingsScreen(vm, context)
@@ -141,10 +168,15 @@ fun AppNavigation(initialShareText: String? = null) {
 }
 
 @Composable
-fun TodayScreen(vm: MainViewModel) {
+fun TodayScreen(vm: MainViewModel, quickAddKey: Int = 0) {
     val today by vm.today.collectAsState()
     val pending by vm.pending.collectAsState()
     var showAdd by remember { mutableStateOf(false) }
+
+    // 磁贴 / 小组件点进来：直接弹快速记账，不用再手动找按钮
+    LaunchedEffect(quickAddKey) {
+        if (quickAddKey > 0) showAdd = true
+    }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState())) {
         Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(
@@ -232,18 +264,50 @@ fun LedgerScreen(vm: MainViewModel) {
         }
     }
     editTarget?.let { target ->
+        var editAmount by remember(target.id) { mutableStateOf(centsLabel(target.amountCents)) }
         AlertDialog(
             onDismissRequest = { editTarget = null },
             title = { Text("编辑 ${target.merchant}") },
             text = {
-                Column {
-                    Text("改类别：")
-                    listOf("餐饮", "交通", "购物", "转账", "其他").forEach { c ->
-                        TextButton(onClick = { vm.updateCategory(target, c); editTarget = null }) { Text(c) }
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    // 识别出错时金额错得最多，所以编辑入口优先给改金额
+                    OutlinedTextField(
+                        value = editAmount,
+                        onValueChange = { editAmount = it },
+                        label = { Text("金额（元）") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "${timeLabel(target.occurredAt)} · ${target.channel} · ${target.confidence}",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text("改类别：", style = MaterialTheme.typography.labelLarge)
+                    QUICK_CATEGORIES.chunked(4).forEach { rowItems ->
+                        Row {
+                            rowItems.forEach { c ->
+                                TextButton(onClick = { vm.updateCategory(target, c); editTarget = null }) {
+                                    Text(if (target.category == c) "✓ $c" else c)
+                                }
+                            }
+                        }
+                    }
+                    TextButton(onClick = { vm.delete(target); editTarget = null }) {
+                        Text("删除这笔", color = MaterialTheme.colorScheme.error)
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { vm.delete(target); editTarget = null }) { Text("删除") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    val cents = yuanToCents(editAmount)
+                    if (cents > 0 && cents != target.amountCents) {
+                        vm.updateTxn(target.copy(amountCents = cents, confidence = 1.0f))
+                    }
+                    editTarget = null
+                }) { Text("保存") }
+            },
             dismissButton = { TextButton(onClick = { editTarget = null }) { Text("取消") } }
         )
     }
@@ -457,7 +521,18 @@ fun QuickAddDialog(onDismiss: () -> Unit, onSave: (Long, String, String, String,
                     modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = merchant, onValueChange = { merchant = it },
                     label = { Text("商户") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Text("方向：${if (direction == "INCOME") "收入" else "支出"}  类别：$category  渠道：$channel")
+                Spacer(Modifier.height(8.dp))
+                Text("类别", style = MaterialTheme.typography.labelLarge)
+                QUICK_CATEGORIES.chunked(4).forEach { rowItems ->
+                    Row {
+                        rowItems.forEach { c ->
+                            TextButton(onClick = { category = c }) {
+                                Text(if (category == c) "✓ $c" else c)
+                            }
+                        }
+                    }
+                }
+                Text("方向：${if (direction == "INCOME") "收入" else "支出"}  渠道：$channel")
                 Row {
                     TextButton(onClick = { direction = if (direction == "EXPENSE") "INCOME" else "EXPENSE" }) { Text("切换收支") }
                     TextButton(onClick = { channel = TxChannel.WECHAT }) { Text("微信") }
@@ -467,9 +542,7 @@ fun QuickAddDialog(onDismiss: () -> Unit, onSave: (Long, String, String, String,
         },
         confirmButton = {
             TextButton(onClick = {
-                val cents = runCatching {
-                    BigDecimal(amount.trim()).movePointRight(2).longValueExact()
-                }.getOrDefault(0L)
+                val cents = yuanToCents(amount)
                 if (cents > 0) onSave(cents, merchant.ifBlank { "手动录入" }, direction, channel, category)
                 onDismiss()
             }) { Text("保存") }
