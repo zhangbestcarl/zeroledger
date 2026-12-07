@@ -22,6 +22,7 @@ ALLOWED = {
     # WorkManager 注入
     "android.permission.WAKE_LOCK",
     "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
     "android.permission.ACCESS_NETWORK_STATE",
     # Play Billing 注入（仅 play flavor 有）
     "com.android.vending.BILLING",
