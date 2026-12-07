@@ -5,8 +5,10 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.content.ContextCompat
 import com.autoledger.zeroledger.data.db.CaptureSource
 import com.autoledger.zeroledger.data.db.TxChannel
 import com.autoledger.zeroledger.data.parser.RawCapture
@@ -16,7 +18,9 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import javax.inject.Inject
+import kotlin.coroutines.resume
 
 /**
  * 通道2：无障碍节点树。只读，绝不注入点击/手势。
@@ -54,22 +58,13 @@ class LedgerAccessibilityService : AccessibilityService() {
         Log.d("A11yCapture", "traverse cost=${SystemClock.elapsedRealtime() - started}ms")
 
         // ③ 节点文本中没有金额时才启用 OCR，且只识别一次
-        val needOcr = !containsAmountHint(nodeText) && Build.VERSION.SDK_INT >= 34
-        val screenshot: Bitmap? = if (needOcr) {
-            try {
-                // FLAG_SECURE 窗口会返回 null 或抛异常，下面显式降级
-                takeScreenshot()
-            } catch (ex: Exception) {
-                Log.w("A11yCapture", "takeScreenshot failed (FLAG_SECURE?): ${ex.message}")
-                null
-            }
-        } else null
-
+        val needOcr = !containsAmountHint(nodeText) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
         val capturedAt = e.eventTime
         val sourcePkg = pkg
         val channel = LedgerNotificationListenerService.channelFor(pkg)
 
         scope.launch {
+            val screenshot: Bitmap? = if (needOcr) captureScreenshot() else null
             var finalText = nodeText
             if (screenshot != null) {
                 runCatching { ocrEngine.recognize(screenshot) }
@@ -89,6 +84,45 @@ class LedgerAccessibilityService : AccessibilityService() {
                     capturedAt = capturedAt
                 )
             )
+        }
+    }
+
+    /**
+     * API 30+ 只有回调式的 takeScreenshot(displayId, executor, callback)，没有无参重载。
+     * FLAG_SECURE 窗口会走到 onFailure，统一降级成 null，由上层落 candidate 队列。
+     * 硬件 Buffer 包出来的 Bitmap 是 HARDWARE 配置，ML Kit 不吃，先复制成 ARGB_8888 再释放。
+     */
+    private suspend fun captureScreenshot(): Bitmap? = suspendCancellableCoroutine { cont ->
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                ContextCompat.getMainExecutor(this@LedgerAccessibilityService),
+                object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                        val buffer = result.hardwareBuffer
+                        val bitmap = try {
+                            // 包出来的 Bitmap 是 HARDWARE 配置，ML Kit 不接受，复制成 ARGB_8888
+                            Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                                ?.copy(Bitmap.Config.ARGB_8888, false)
+                        } catch (ex: Exception) {
+                            Log.w("A11yCapture", "wrapHardwareBuffer failed: ${ex.message}")
+                            null
+                        } finally {
+                            buffer.close()
+                        }
+                        if (cont.isActive) cont.resume(bitmap)
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        Log.w("A11yCapture", "takeScreenshot onFailure errorCode=$errorCode")
+                        if (cont.isActive) cont.resume(null)
+                    }
+                }
+            )
+        } catch (ex: Exception) {
+            // 未授予截图能力 / 系统版本不支持时可能直接抛异常
+            Log.w("A11yCapture", "takeScreenshot threw: ${ex.message}")
+            if (cont.isActive) cont.resume(null)
         }
     }
 

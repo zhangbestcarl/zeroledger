@@ -37,7 +37,7 @@ class LedgerNotificationListenerService : NotificationListenerService() {
         val text = listOf(
             Notification.EXTRA_TEXT,
             Notification.EXTRA_TITLE,
-            Notification.EXTRA_TICKER
+            Notification.EXTRA_TICKER_TEXT
         ).mapNotNull { key -> extras.getCharSequence(key)?.toString() }
             .filter { it.isNotBlank() }
             .joinToString(" ")

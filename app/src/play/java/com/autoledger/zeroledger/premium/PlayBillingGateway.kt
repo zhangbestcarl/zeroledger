@@ -119,7 +119,14 @@ class PlayBillingGateway @Inject constructor(
                 )
             )
             .build()
-        val details = c.queryProductDetails(queryParams).productDetailsList.firstOrNull()
+        val queryResult = c.queryProductDetails(queryParams)
+        // productDetailsList 是可空的：请求失败时为 null，直接 firstOrNull() 会 NPE
+        if (queryResult.billingResult.responseCode != BillingClient.BillingResponseCode.OK) {
+            throw IllegalStateException(
+                "查询商品失败(${queryResult.billingResult.responseCode})：${queryResult.billingResult.debugMessage}"
+            )
+        }
+        val details = queryResult.productDetailsList?.firstOrNull()
             ?: throw IllegalStateException("Play 控制台未配置商品 $PRODUCT_ID")
         val flowParams = BillingFlowParams.newBuilder()
             .setProductDetailsParamsList(

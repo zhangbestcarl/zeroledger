@@ -5,8 +5,10 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
-import net.sqlcipher.database.SQLiteDatabase
-import net.sqlcipher.database.SupportFactory
+// sqlcipher-android 4.5.5 起包名由 net.sqlcipher.database 改为 net.zetetic.database.sqlcipher，
+// 且 SupportFactory 更名为 SupportOpenHelperFactory
+import net.zetetic.database.sqlcipher.SQLiteDatabase
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
 @Database(
     entities = [
@@ -48,7 +50,7 @@ abstract class LedgerDatabase : RoomDatabase() {
         private fun build(context: Context, passphrase: ByteArray): LedgerDatabase {
             // SQLCipher 原生库必须先加载
             SQLiteDatabase.loadLibs(context.applicationContext)
-            val factory = SupportFactory(passphrase)
+            val factory = SupportOpenHelperFactory(passphrase)
             return Room.databaseBuilder(
                 context.applicationContext,
                 LedgerDatabase::class.java,

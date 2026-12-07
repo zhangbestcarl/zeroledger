@@ -9,7 +9,7 @@ import android.widget.RemoteViews
 import com.autoledger.zeroledger.MainActivity
 import com.autoledger.zeroledger.R
 import com.autoledger.zeroledger.data.repository.LedgerRepository
-import dagger.EntryPointAccessors
+import dagger.hilt.EntryPointAccessors
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
