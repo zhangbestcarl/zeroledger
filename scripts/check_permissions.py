@@ -4,6 +4,9 @@
 用户已确认：INTERNET 为正式豁免，仅用于高级版购买/授权校验。
 其余任何新增权限都会导致 CI 失败。
 """
+import glob
+import os
+import re
 import sys
 import xml.etree.ElementTree as ET
 
@@ -33,11 +36,49 @@ FORBIDDEN = {
 }
 
 
+def resolve_manifest(argv_path: str) -> str:
+    """定位合并后的 Manifest。
+
+    AGP 各版本的 intermediates 目录名不一致（merged_manifest /
+    merged_manifests / packaged_manifests），CI 里写死的路径可能已失效。
+    给定路径不存在时，按变体名在 intermediates 下回退搜索，
+    优先选真正打进 APK 的 packaged_manifests。
+    """
+    if os.path.exists(argv_path):
+        return argv_path
+
+    variant = None
+    for part in re.split(r"[\\/]", argv_path):
+        if re.fullmatch(r"[A-Za-z]+(Debug|Release)", part):
+            variant = part
+    if variant is None:
+        return argv_path
+
+    hits = [
+        p
+        for p in glob.glob(os.path.join("app", "build", "intermediates", "**", "AndroidManifest.xml"),
+                           recursive=True)
+        if "/" + variant + "/" in p.replace("\\", "/")
+    ]
+    for marker in ("packaged_manifests", "merged_manifests", "merged_manifest"):
+        for p in hits:
+            if marker in p.replace("\\", "/"):
+                print("resolved manifest:", p)
+                return p
+    if hits:
+        print("resolved manifest (fallback):", hits[0])
+        return hits[0]
+    return argv_path
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: check_permissions.py <merged-manifest.xml>")
         return 2
-    path = sys.argv[1]
+    path = resolve_manifest(sys.argv[1])
+    if not os.path.exists(path):
+        print("FAIL: manifest not found:", path)
+        return 2
     root = ET.parse(path).getroot()
     found = set()
     for node in root.iter("uses-permission"):
