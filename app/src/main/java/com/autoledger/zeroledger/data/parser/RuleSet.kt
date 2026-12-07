@@ -15,6 +15,20 @@ private data class AmountResult(val cents: Long, val strong: Boolean)
  */
 class RuleSet(private val config: RulesConfig) {
 
+    // 正则预编译：避免每次解析都重复编译，直接影响单次解析耗时（目标 <15ms）
+    private val strongRegexes: List<Regex> = config.strongAmountPatterns.map { Regex(it) }
+    private val merchantRegexes: Map<String, List<Regex>> =
+        config.channels.associate { ch -> ch.id to ch.merchantAnchors.map { Regex(it) } }
+    private val weakAmountRegex = Regex("([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)\\.\\d{2}")
+    private val timeRegexes = listOf(
+        Regex("(\\d{4})-(\\d{1,2})-(\\d{1,2})\\s+(\\d{1,2}):(\\d{2})"),
+        Regex("(\\d{1,2})月(\\d{1,2})日\\s*(\\d{1,2})[:：](\\d{2})")
+    )
+    private val cardRegexes: Map<String, Regex> =
+        config.channels.associate { ch ->
+            ch.id to Regex(ch.bankRules.firstOrNull()?.cardPattern ?: "尾号([0-9]{4})")
+        }
+
     /** 事件文本快筛：只有命中关键词才值得遍历节点树 */
     fun quickScreen(text: String): Boolean =
         config.quickScreenKeywords.any { text.contains(it) }
@@ -40,8 +54,8 @@ class RuleSet(private val config: RulesConfig) {
         // 4) 商户
         var merchantAnchorHit = false
         var merchantRaw: String? = null
-        for (pattern in channelRule.merchantAnchors) {
-            val m = Regex(pattern).find(text)
+        for (regex in merchantRegexes[channelRule.id] ?: emptyList()) {
+            val m = regex.find(text)
             val value = m?.groupValues?.getOrNull(1)?.trim()
             if (!value.isNullOrEmpty()) {
                 merchantRaw = value
@@ -53,9 +67,7 @@ class RuleSet(private val config: RulesConfig) {
         val merchantNormalized = normalizeMerchant(merchant)
 
         // 5) 卡尾号
-        val cardPattern = channelRule.bankRules.firstOrNull()?.cardPattern
-            ?: "尾号([0-9]{4})"
-        val cardLast4 = Regex(cardPattern).find(text)?.groupValues?.getOrNull(1)
+        val cardLast4 = cardRegexes[channelRule.id]?.find(text)?.groupValues?.getOrNull(1)
             ?: raw.cardLast4Hint
 
         // 6) 时间
@@ -98,8 +110,8 @@ class RuleSet(private val config: RulesConfig) {
 
     private fun extractAmount(text: String): AmountResult? {
         // 强匹配：必须带 ¥ / ￥ / 元 / CNY / RMB
-        for (pattern in config.strongAmountPatterns) {
-            val m = Regex(pattern).find(text) ?: continue
+        for (regex in strongRegexes) {
+            val m = regex.find(text) ?: continue
             val rawValue = m.groupValues.getOrNull(1) ?: continue
             val cents = toCents(rawValue) ?: continue
             return AmountResult(cents, true)
@@ -112,8 +124,7 @@ class RuleSet(private val config: RulesConfig) {
         val end = (anchorIndex + config.weakAmountWindow).coerceAtMost(text.length)
         if (end <= anchorIndex) return null
         val window = text.substring(anchorIndex, end)
-        val weak = Regex("([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)\\.\\d{2}")
-            .find(window)?.value ?: return null
+        val weak = weakAmountRegex.find(window)?.value ?: return null
         val cents = toCents(weak) ?: return null
         return AmountResult(cents, false)
     }
@@ -146,11 +157,7 @@ class RuleSet(private val config: RulesConfig) {
     }
 
     private fun extractTime(text: String, capturedAt: Long): Pair<Long, String> {
-        val patterns = listOf(
-            Regex("(\\d{4})-(\\d{1,2})-(\\d{1,2})\\s+(\\d{1,2}):(\\d{2})"),
-            Regex("(\\d{1,2})月(\\d{1,2})日\\s*(\\d{1,2})[:：](\\d{2})")
-        )
-        for (regex in patterns) {
+        for (regex in timeRegexes) {
             val m = regex.find(text) ?: continue
             val g = m.groupValues
             if (g.size < 5) continue
@@ -182,6 +189,9 @@ class RuleSet(private val config: RulesConfig) {
     }
 
     companion object {
+        private val PAREN_REGEX = Regex("[（(][^）)]*[）)]")
+        private val SPACE_REGEX = Regex("\\s+")
+
         /** 金额转「分」，全程 BigDecimal，禁止 Float/Double */
         fun toCents(raw: String): Long? = try {
             val bd = BigDecimal(raw.replace(",", "").trim())
@@ -194,8 +204,8 @@ class RuleSet(private val config: RulesConfig) {
         /** 商户归一化：去括号内容、去空白、统一企业后缀 */
         fun normalizeMerchant(raw: String): String {
             var s = raw.trim()
-            s = Regex("[（(][^）)]*[）)]").replace(s, "")
-            s = Regex("\\s+").replace(s, "")
+            s = PAREN_REGEX.replace(s, "")
+            s = SPACE_REGEX.replace(s, "")
             s = s.replace("有限责任公司", "有限公司")
                 .replace("股份公司", "公司")
                 .replace("个体工商户", "")

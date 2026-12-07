@@ -244,7 +244,7 @@ class LedgerRepository @Inject constructor(
     fun observePower(): Flow<List<PowerStatEntity>> = powerDao.observeRecent()
     suspend fun search(q: String): List<TransactionEntity> = txDao.search(q)
     suspend fun count(): Int = txDao.count()
-    suspend fun allForExport(): List<TransactionEntity> = txDao.observeRecent(Int.MAX_VALUE).first()
+    suspend fun allForExport(): List<TransactionEntity> = txDao.getAll()
 
     suspend fun destroyAll() {
         db.withTransaction {

@@ -63,14 +63,31 @@ class LedgerNotificationListenerService : NotificationListenerService() {
     }
 
     companion object {
-        val WHITELIST = setOf(
-            "com.eg.android.AlipayGphone",
-            "com.tencent.mm",
-            "com.unionpay",
+        /** 支付渠道 + 短信应用 + 主流银行 App。新增白名单需同步 accessibility_service_config.xml 与 rules.json */
+        val PAY_PACKAGES = setOf(
+            "com.eg.android.AlipayGphone",   // 支付宝
+            "com.tencent.mm",                 // 微信
+            "com.unionpay"                    // 云闪付
+        )
+
+        val SMS_PACKAGES = setOf(
             "com.android.mms",
             "com.google.android.apps.messaging",
-            "com.chinamobile.mcloud"
+            "com.chinamobile.mcloud"          // 移动和彩云短信备份
         )
+
+        val BANK_PACKAGES = setOf(
+            "com.icbc",                       // 工商银行
+            "com.chinamworld.main",           // 建设银行
+            "com.android.bankabc",            // 农业银行
+            "com.chinamworld.bocmbci",        // 中国银行
+            "cmb.pb",                         // 招商银行
+            "com.bankcomm.Bankcomm",          // 交通银行
+            "com.yitong.mbank.psbc",          // 邮储银行
+            "com.cmbchina.ccd.pluto.cmbActivity" // 招商信用卡
+        )
+
+        val WHITELIST: Set<String> = PAY_PACKAGES + SMS_PACKAGES + BANK_PACKAGES
 
         fun channelFor(pkg: String): String = when (pkg) {
             "com.eg.android.AlipayGphone" -> TxChannel.ALIPAY

@@ -45,6 +45,9 @@ class PremiumViewModel @Inject constructor(
     private val _message = MutableSharedFlow<String>()
     val message = _message.asSharedFlow()
 
+    /** 某次对账报告的差异明细 */
+    fun items(reportId: Long) = db.reconcileDao().observeItems(reportId)
+
     fun purchaseUiKind() = premium.purchaseUiKind()
 
     fun purchase(activity: Activity) {
@@ -69,8 +72,8 @@ class PremiumViewModel @Inject constructor(
 
     fun setBudget(period: String, year: Int, month: Int, limitCents: Long) {
         viewModelScope.launch {
-            val existing = db.budgetDao().observeEnabled().value
-                .firstOrNull { it.period == period && it.year == year && it.month == month }
+            // 先按业务唯一键查已有记录，避免 unique index(period,year,month) 冲突
+            val existing = db.budgetDao().find(period, year, month)
             db.budgetDao().upsert(
                 (existing ?: BudgetLimitEntity(period = period, year = year, month = month, limitCents = limitCents))
                     .copy(limitCents = limitCents, enabled = true)

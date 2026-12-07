@@ -2,6 +2,7 @@
 <!--
   无障碍服务配置：只读、白名单、事件去抖。
   严禁加入 canPerformGestures / flagRequestFilterKeyEvents 等注入型能力。
+  白名单需与 NotificationCapture.WHITELIST 保持一致。
 -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
@@ -9,5 +10,5 @@
     android:notificationTimeout="300"
     android:canRetrieveWindowContent="true"
     android:canTakeScreenshot="true"
-    android:packageNames="com.eg.android.AlipayGphone,com.tencent.mm,com.unionpay,com.android.mms,com.google.android.apps.messaging,com.chinamobile.mcloud"
+    android:packageNames="com.eg.android.AlipayGphone,com.tencent.mm,com.unionpay,com.android.mms,com.google.android.apps.messaging,com.chinamobile.mcloud,com.icbc,com.chinamworld.main,com.android.bankabc,com.chinamworld.bocmbci,cmb.pb,com.bankcomm.Bankcomm,com.yitong.mbank.psbc,com.cmbchina.ccd.pluto.cmbActivity"
     android:description="@string/accessibility_description" />

@@ -18,7 +18,9 @@ data class AppSettings(
     val notificationEnabled: Boolean = true,
     val accessibilityEnabled: Boolean = false,
     val ocrEnabled: Boolean = true,
-    val budgetAlertEnabled: Boolean = true
+    val budgetAlertEnabled: Boolean = true,
+    /** 首次启动必须显式同意隐私政策后才能使用 */
+    val privacyAccepted: Boolean = false
 )
 
 @Singleton
@@ -32,9 +34,12 @@ class SettingsDataStore @Inject constructor(
             notificationEnabled = p[KEY_NOTIFICATION] ?: true,
             accessibilityEnabled = p[KEY_ACCESSIBILITY] ?: false,
             ocrEnabled = p[KEY_OCR] ?: true,
-            budgetAlertEnabled = p[KEY_BUDGET_ALERT] ?: true
+            budgetAlertEnabled = p[KEY_BUDGET_ALERT] ?: true,
+            privacyAccepted = p[KEY_PRIVACY] ?: false
         )
     }
+
+    suspend fun setPrivacyAccepted(value: Boolean) = store.edit { it[KEY_PRIVACY] = value }
 
     suspend fun setNotificationEnabled(value: Boolean) = store.edit { it[KEY_NOTIFICATION] = value }
     suspend fun setAccessibilityEnabled(value: Boolean) = store.edit { it[KEY_ACCESSIBILITY] = value }
@@ -46,5 +51,6 @@ class SettingsDataStore @Inject constructor(
         val KEY_ACCESSIBILITY = booleanPreferencesKey("accessibility_enabled")
         val KEY_OCR = booleanPreferencesKey("ocr_enabled")
         val KEY_BUDGET_ALERT = booleanPreferencesKey("budget_alert_enabled")
+        val KEY_PRIVACY = booleanPreferencesKey("privacy_accepted")
     }
 }

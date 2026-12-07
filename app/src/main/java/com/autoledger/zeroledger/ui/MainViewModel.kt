@@ -88,6 +88,10 @@ class MainViewModel @Inject constructor(
         }
     }
 
+    fun setPrivacyAccepted(v: Boolean) {
+        viewModelScope.launch { settings.setPrivacyAccepted(v) }
+    }
+
     fun setNotificationEnabled(v: Boolean) {
         viewModelScope.launch { settings.setNotificationEnabled(v) }
     }

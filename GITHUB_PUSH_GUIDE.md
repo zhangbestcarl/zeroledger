@@ -1,10 +1,29 @@
 # 把 ZeroLedger 推到 GitHub 并下载 APK
 
-按顺序执行即可。所有命令在 **PowerShell** 里运行（不要用 cmd）。
+## ✅ 当前状态（已代为完成）
+
+- Git 已装好：MinGit 2.56.1，位置 `C:\Users\HUAWEI\AppData\Local\Programs\MinGit\cmd\git.exe`，已写入用户 PATH（**必须新开一个 PowerShell 窗口才生效**）。
+- 本地仓库已初始化：51 个文件已提交（commit `5315753`），远程已关联 `https://github.com/zhangbestcarl/zeroledger.git`。
+- 远端已确认是**空仓库**、默认分支 `main`，与本地一致，不会冲突。
+
+### 你现在只需要做两件事
+
+**1. 生成 PAT**（如已有可跳过）：打开 https://github.com/settings/tokens → Generate new token (classic) → Note 填 `zeroledger-push` → 勾选 `repo` → Generate token → **立刻复制**那串 `ghp_...`。
+
+**2. 新开一个 PowerShell 窗口，执行：**
+
+```powershell
+cd "C:\Users\HUAWEI\WorkBuddy\2026-12-07-10-06-52\ZeroLedger"
+git push -u origin main
+```
+
+弹窗时 Username 填 `zhangbestcarl`，Password **粘贴 PAT**（不是账号密码）。
+
+推送成功后，直接从下面的 **第 6 步** 开始（Actions 与下载 APK）。第 0～5 步是留档，正常情况下不用再执行。
 
 ---
 
-## 第 0 步：确认本机有 Git
+## 第 0 步：确认本机有 Git（已完成，留档）
 
 ```powershell
 git --version

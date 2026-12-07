@@ -56,8 +56,12 @@ class RuleEngine @Inject constructor(
         return config
     }
 
-    fun quickScreen(text: String): Boolean = RuleSet(baseConfig).quickScreen(text)
+    // 无用户覆盖时复用同一个 RuleSet，避免高频入库反复编译正则
+    private val baseRuleSet: RuleSet by lazy { RuleSet(baseConfig) }
+
+    fun quickScreen(text: String): Boolean = baseRuleSet.quickScreen(text)
 
     fun parse(raw: RawCapture, overrides: List<RuleOverrideEntity> = emptyList()): ParsedTransaction? =
-        RuleSet(currentConfig(overrides)).parse(raw)
+        if (overrides.isEmpty()) baseRuleSet.parse(raw)
+        else RuleSet(currentConfig(overrides)).parse(raw)
 }

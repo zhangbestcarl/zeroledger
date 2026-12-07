@@ -1,11 +1,15 @@
 package com.autoledger.zeroledger.ui
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -78,6 +83,13 @@ fun AppNavigation(initialShareText: String? = null) {
     val pendingCount by vm.pendingCount.collectAsState(0)
     val context = LocalContext.current
     var shareText by remember { mutableStateOf(initialShareText) }
+    val appSettings by vm.appSettings.collectAsState()
+
+    // 合规要求：未同意隐私政策前不进入主界面、不采集任何数据
+    if (!appSettings.privacyAccepted) {
+        PrivacyConsentScreen(onAccept = { vm.setPrivacyAccepted(true) })
+        return
+    }
 
     Scaffold(
         topBar = { TopAppBar(title = { Text("零账 · 自动记账") }) },
@@ -265,12 +277,35 @@ fun ReconcileScreen(vm: MainViewModel, context: Context) {
             Text("生成差异报告")
         }
         Spacer(Modifier.height(16.dp))
+        var detailReport by remember { mutableStateOf<Long?>(null) }
         reports.forEach { r ->
-            Card(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            Card(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                .clickable { detailReport = r.id }) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text("${r.sourceFile} · ${r.total} 笔 · ${timeLabel(r.createdAt)}")
+                    Text("点击查看差异明细", style = MaterialTheme.typography.labelSmall)
                 }
             }
+        }
+        detailReport?.let { id ->
+            val items by premiumVM.items(id).collectAsState(emptyList())
+            AlertDialog(
+                onDismissRequest = { detailReport = null },
+                title = { Text("差异明细") },
+                text = {
+                    Column(modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                        if (items.isEmpty()) Text("没有发现差异")
+                        items.forEach { item ->
+                            Text(
+                                "[${diffTypeLabel(item.type)}] ${item.detail}" +
+                                    (item.externalId?.let { " · $it" } ?: ""),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { detailReport = null }) { Text("关闭") } }
+            )
         }
     }
 }
@@ -287,10 +322,44 @@ fun SettingsScreen(vm: MainViewModel, context: Context) {
     var showDestroy by remember { mutableStateOf(false) }
     var showLicenseDialog by remember { mutableStateOf(false) }
 
+    // 实时读取系统授权状态，而不是只看本地开关
+    val notificationGranted = remember { mutableStateOf(isNotificationListenerGranted(context)) }
+    val accessibilityGranted = remember { mutableStateOf(isAccessibilityGranted(context)) }
+    // 从系统设置页返回时刷新状态
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                notificationGranted.value = isNotificationListenerGranted(context)
+                accessibilityGranted.value = isAccessibilityGranted(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     Column(modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState())) {
         Text("采集通道", style = MaterialTheme.typography.titleMedium)
-        SwitchRow("通知监听（主路径，功耗最低）", settings.notificationEnabled) { vm.setNotificationEnabled(it) }
-        SwitchRow("无障碍自动识别（实验性）", settings.accessibilityEnabled) { vm.setAccessibilityEnabled(it) }
+        GrantRow(
+            label = "通知监听（主路径，功耗最低）",
+            granted = notificationGranted.value,
+            hint = "读取支付宝/微信/银行的付款通知，不读聊天内容",
+            onOpen = {
+                vm.setNotificationEnabled(true)
+                openSystemSettings(context, Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+            }
+        )
+        GrantRow(
+            label = "无障碍自动识别（实验性）",
+            granted = accessibilityGranted.value,
+            hint = "仅在支付结果页读取文字，不点击、不注入",
+            onOpen = {
+                // play flavor 组件默认禁用，必须先动态启用才能出现在系统无障碍列表
+                enableAccessibilityComponent(context)
+                vm.setAccessibilityEnabled(true)
+                openSystemSettings(context, Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            }
+        )
         SwitchRow("OCR 兜底（仅节点无金额时启用）", settings.ocrEnabled) { vm.setOcrEnabled(it) }
         SwitchRow("超支提醒", settings.budgetAlertEnabled) { vm.setBudgetAlertEnabled(it) }
 
@@ -456,6 +525,138 @@ fun PremiumFeatures(vm: PremiumViewModel) {
             }
         }
     }
+}
+
+/** 授权引导行：显示真实系统授权状态，点击直接跳到系统设置页 */
+@Composable
+fun GrantRow(label: String, granted: Boolean, hint: String, onOpen: () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.bodyLarge)
+                Text(hint, style = MaterialTheme.typography.labelSmall)
+                Text(
+                    if (granted) "已授权" else "未授权 · 点右侧按钮去开启",
+                    color = if (granted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+            Button(onClick = onOpen) { Text(if (granted) "已开启" else "去开启") }
+        }
+    }
+}
+
+/** 检查通知监听是否在系统里真实授权 */
+fun isNotificationListenerGranted(context: Context): Boolean =
+    androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(context)
+        .contains(context.packageName)
+
+/** 检查无障碍服务是否在系统里真实启用 */
+fun isAccessibilityGranted(context: Context): Boolean {
+    val expected = ComponentName(
+        context,
+        com.autoledger.zeroledger.capture.LedgerAccessibilityService::class.java
+    )
+    val enabled = Settings.Secure.getString(
+        context.contentResolver,
+        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+    ) ?: return false
+    return enabled.split(':').any { flat ->
+        val name = ComponentName.unflattenFromString(flat)
+        name != null && name.packageName == expected.packageName && name.className == expected.className
+    }
+}
+
+/** play flavor 的组件默认 enabled=false，必须动态启用后才会出现在系统无障碍列表 */
+fun enableAccessibilityComponent(context: Context) {
+    val component = ComponentName(
+        context,
+        com.autoledger.zeroledger.capture.LedgerAccessibilityService::class.java
+    )
+    runCatching {
+        context.packageManager.setComponentEnabledSetting(
+            component,
+            android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+            android.content.pm.PackageManager.DONT_KILL_APP
+        )
+    }
+}
+
+/** 首次启动隐私政策与权限用途告知，必须主动勾选同意 */
+@Composable
+fun PrivacyConsentScreen(onAccept: () -> Unit) {
+    var checked by remember { mutableStateOf(false) }
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp).verticalScroll(rememberScrollState())
+    ) {
+        Text("零账 · 使用前告知", style = MaterialTheme.typography.headlineSmall)
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "本应用是本地记账工具，核心功能不需要联网。下面说明我们需要什么、为什么、以及数据去了哪里。",
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.height(16.dp))
+        Text("1. 我们会读取什么", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "· 通知使用权：仅读取支付宝、微信、云闪付、银行 App 与短信 App 的付款通知文字。\n" +
+                "· 无障碍（可选，默认关闭）：仅在上述 App 的支付结果页面读取屏幕文字。\n" +
+                "· 不读取聊天记录、通讯录、位置、相册、通话记录。",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Spacer(Modifier.height(12.dp))
+        Text("2. 我们不会做什么", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "· 不点击、不滑动、不代替你操作任何 App。\n" +
+                "· 不上传、不共享、不出售你的账目数据。\n" +
+                "· 不接入广告、统计、崩溃上报等第三方 SDK。",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Spacer(Modifier.height(12.dp))
+        Text("3. 数据存在哪里", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "全部保存在本机加密数据库（SQLCipher，密钥由系统 Keystore 保管）。" +
+                "唯一联网场景是你主动购买或激活高级版时的支付/授权校验。",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Spacer(Modifier.height(12.dp))
+        Text("4. 你的权利", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "可随时在设置页关闭任一通道，或「一键销毁全部数据」彻底删除本机账目。",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Spacer(Modifier.height(20.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = { checked = it })
+            Text("我已阅读并同意上述说明与隐私政策", style = MaterialTheme.typography.bodyMedium)
+        }
+        Spacer(Modifier.height(12.dp))
+        Button(
+            onClick = onAccept,
+            enabled = checked,
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("同意并开始使用") }
+        if (!checked) {
+            Text(
+                "未勾选时无法继续；你也可以直接卸载应用。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+    }
+}
+
+/** 跳系统设置页；非 Activity context 需要 NEW_TASK，否则会抛异常 */
+private fun openSystemSettings(context: Context, action: String) {
+    runCatching {
+        context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}
+
+private fun diffTypeLabel(type: String): String = when (type) {
+    "MISSING" -> "缺失"
+    "DUPLICATE" -> "重复"
+    "AMOUNT_MISMATCH" -> "金额不符"
+    else -> type
 }
 
 private fun readText(context: Context, uri: Uri): String =

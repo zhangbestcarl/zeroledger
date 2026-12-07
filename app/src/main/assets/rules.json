@@ -43,7 +43,11 @@
     },
     {
       "id": "BANK",
-      "packageNames": ["com.android.mms", "com.google.android.apps.messaging", "com.chinamobile.mcloud"],
+      "packageNames": [
+        "com.android.mms", "com.google.android.apps.messaging", "com.chinamobile.mcloud",
+        "com.icbc", "com.chinamworld.main", "com.android.bankabc", "com.chinamworld.bocmbci",
+        "cmb.pb", "com.bankcomm.Bankcomm", "com.yitong.mbank.psbc", "com.cmbchina.ccd.pluto.cmbActivity"
+      ],
       "bankRules": [
         {
           "bank": "工商银行",

@@ -24,6 +24,9 @@ interface TransactionDao {
     @Query("SELECT COUNT(*) FROM transactions WHERE status = 'PENDING'")
     fun observePendingCount(): Flow<Int>
 
+    @Query("SELECT * FROM transactions ORDER BY occurredAt DESC")
+    suspend fun getAll(): List<TransactionEntity>
+
     @Query("SELECT * FROM transactions WHERE id = :id")
     suspend fun getById(id: Long): TransactionEntity?
 
@@ -140,6 +143,9 @@ interface PowerStatsDao {
 interface BudgetDao {
     @Query("SELECT * FROM budget_limits WHERE enabled = 1")
     fun observeEnabled(): Flow<List<BudgetLimitEntity>>
+
+    @Query("SELECT * FROM budget_limits WHERE period = :period AND year = :year AND month = :month LIMIT 1")
+    suspend fun find(period: String, year: Int, month: Int): BudgetLimitEntity?
 
     @Upsert
     suspend fun upsert(b: BudgetLimitEntity)
