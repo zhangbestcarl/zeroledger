@@ -1,0 +1,8 @@
+// 顶层构建：版本集中在此，避免各模块漂移
+plugins {
+    id 'com.android.application' version '8.9.2' apply false
+    id 'org.jetbrains.kotlin.android' version '2.1.20' apply false
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.1.20' apply false
+    id 'com.google.devtools.ksp' version '2.1.20-1.0.31' apply false
+    id 'com.google.dagger.hilt.android' version '2.55' apply false
+}

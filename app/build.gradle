@@ -1,0 +1,150 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.plugin.compose'
+    id 'com.google.devtools.ksp'
+    id 'com.google.dagger.hilt.android'
+}
+
+android {
+    namespace 'com.autoledger.zeroledger'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.autoledger.zeroledger'
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName '1.0.0'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        // 规则表热更新只从应用内导入，不内置远程地址
+        buildConfigField 'String', 'PREMIUM_PRICE_LABEL', '"¥19.90"'
+        // play flavor 组件默认禁用，由设置页动态启用；cn flavor 默认启用
+        manifestPlaceholders = [accessibilityEnabled: 'true']
+    }
+
+    flavorDimensions 'channel'
+    productFlavors {
+        play {
+            dimension 'channel'
+            applicationIdSuffix '.play'
+            versionNameSuffix '-play'
+            buildConfigField 'boolean', 'IS_PLAY_FLAVOR', 'true'
+            manifestPlaceholders = [accessibilityEnabled: 'false']
+        }
+        cn {
+            dimension 'channel'
+            applicationIdSuffix '.cn'
+            versionNameSuffix '-cn'
+            buildConfigField 'boolean', 'IS_PLAY_FLAVOR', 'false'
+            // 上线前替换为你自己部署的授权校验服务地址
+            buildConfigField 'String', 'LICENSE_ENDPOINT', '"https://your-domain.com/api/activate"'
+        }
+    }
+
+    signingConfigs {
+        // CI 未配置正式 keystore 时回退到 Android 默认 debug 签名，
+        // 保证产出的 APK 可直接点击安装（需允许「未知来源」）。
+        release {
+            def ksPath = System.getenv('ANDROID_KEYSTORE_FILE')
+            if (ksPath != null && !ksPath.isEmpty() && file(ksPath).exists()) {
+                storeFile file(ksPath)
+                storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            // 一期关闭混淆：保证 KSP/Hilt/Room/SQLCipher 生成类稳定；
+            // 上架前可在验证通过后改为 true 并补 keep rules。
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            def ksPath = System.getenv('ANDROID_KEYSTORE_FILE')
+            if (ksPath != null && !ksPath.isEmpty() && file(ksPath).exists()) {
+                signingConfig signingConfigs.release
+            } else {
+                // 未配置正式签名时使用 debug 签名，仅用于分发验证
+                signingConfig signingConfigs.debug
+            }
+        }
+    }
+
+    buildFeatures {
+        compose true
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    packagingOptions {
+        resources {
+            excludes += ['META-INF/DEPENDENCIES', 'META-INF/LICENSE', 'META-INF/LICENSE.txt',
+                         'META-INF/NOTICE', 'META-INF/NOTICE.txt', 'META-INF/*.kotlin_module']
+        }
+    }
+
+    // 权限白名单断言：按用户确认的新决策，INTERNET 为已授权例外（仅支付/授权校验使用）。
+    // CI 脚本会校验合并 Manifest 中不存在白名单之外的权限。
+}
+
+dependencies {
+    implementation 'androidx.core:core-ktx:1.15.0'
+    implementation 'androidx.activity:activity-compose:1.10.0'
+    implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.8.7'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7'
+    implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.8.7'
+
+    implementation platform('androidx.compose:compose-bom:2025.02.00')
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.ui:ui-tooling-preview'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material:material-icons-extended'
+    debugImplementation 'androidx.compose.ui:ui-tooling'
+
+    implementation 'androidx.navigation:navigation-compose:2.8.7'
+
+    implementation 'com.google.dagger:hilt-android:2.55'
+    ksp 'com.google.dagger:hilt-android-compiler:2.55'
+    implementation 'androidx.hilt:hilt-navigation-compose:1.2.0'
+    implementation 'androidx.hilt:hilt-work:1.2.0'
+    ksp 'androidx.hilt:hilt-compiler:1.2.0'
+
+    implementation 'androidx.room:room-runtime:2.7.1'
+    implementation 'androidx.room:room-ktx:2.7.1'
+    ksp 'androidx.room:room-compiler:2.7.1'
+    implementation 'net.zetetic:sqlcipher-android:4.5.5'
+
+    implementation 'androidx.work:work-runtime-ktx:2.10.0'
+    implementation 'androidx.datastore:datastore-preferences:1.1.1'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.1'
+
+    implementation 'androidx.glance:glance-appwidget:1.1.0'
+    implementation 'androidx.glance:glance-material3:1.1.0'
+
+    // ML Kit bundled：完全离线，不依赖 GMS。中文模型独立 artifact。
+    implementation 'com.google.mlkit:text-recognition:16.0.1'
+    implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
+
+    // 仅 play flavor 引入 Play Billing（付款是唯一联网主路径）
+    playImplementation 'com.android.billingclient:billing-ktx:7.1.0'
+
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.1'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    androidTestImplementation 'androidx.test.espresso:espresso-core:3.6.1'
+    androidTestImplementation platform('androidx.compose:compose-bom:2025.02.00')
+    androidTestImplementation 'androidx.compose.ui:ui-test-junit4'
+    debugImplementation 'androidx.compose.ui:ui-test-manifest'
+}

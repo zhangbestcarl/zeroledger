@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">零账</string>
+    <string name="accessibility_description">仅在白名单应用内读取支付结果页的文字，用于自动记账。不点击、不注入、不上传。</string>
+    <string name="widget_description">显示今日支出合计，点击快速记一笔</string>
+    <string name="widget_label">今日支出</string>
+    <string name="tab_today">今日</string>
+    <string name="tab_ledger">流水</string>
+    <string name="tab_reconcile">对账</string>
+    <string name="tab_settings">设置</string>
+    <string name="permission_notification">通知读取权限</string>
+    <string name="permission_accessibility">无障碍读取权限</string>
+    <string name="pending_confirm">待确认</string>
+    <string name="premium_unlock">解锁高级版 ¥19.90</string>
+    <string name="premium_active">高级版已激活</string>
+</resources>

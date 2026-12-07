@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 极简矢量图标：账本 + 对勾，避免二进制资源依赖 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#3F6FDB"
+        android:pathData="M20,20 h68 a8,8 0 0 1 8,8 v52 a8,8 0 0 1 -8,8 h-68 a8,8 0 0 1 -8,-8 v-52 a8,8 0 0 1 8,-8 z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30,34 h34 v6 h-34 z M30,50 h34 v6 h-34 z M30,66 h22 v6 h-22 z" />
+    <path
+        android:fillColor="#7CE7B2"
+        android:pathData="M64,66 l7,7 l16,-18 l6,6 l-22,24 l-13,-13 z" />
+</vector>

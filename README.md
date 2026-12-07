@@ -1,0 +1,123 @@
+# 零账 ZeroLedger
+
+零录入自动记账 Android App。付款后自动识别金额/商户/时间/渠道/类别，数据仅存本机加密数据库。
+
+> **重要决策变更（已获用户确认）**
+> 原设计要求「严禁 INTERNET 权限、零联网」。新增 19.9 元高级版后，用户明确选择「全联网 IAP」。
+> 因此 INTERNET 权限为**正式豁免**，仅用于 play flavor 的 Play Billing 与 cn flavor 的授权码校验；
+> 记账主链路（采集、解析、入库、导出）全部离线可用，飞行模式下功能不受影响。
+
+---
+
+## 一、构建与下载
+
+本机无 JDK / Android SDK / Gradle，**无法在此机器上直接编译**。构建走 GitHub Actions：
+
+1. 把 `ZeroLedger/` 目录推送到一个 GitHub 仓库。
+2. 在 Actions 页手动触发 `Build ZeroLedger APK`（或 push 自动触发）。
+3. 构建完成后，在 run 页面底部 Artifacts 下载 `zeroledger-apks`，内含：
+   - `app-play-debug.apk`（Google Play 渠道）
+   - `app-cn-debug.apk`（国内渠道，默认开启无障碍组件）
+
+CI 会自动生成 Gradle wrapper、安装 Android 16 SDK、跑单元测试、校验权限白名单，并用 aapt2 dump 最终 APK。
+
+**签名说明**：release 构建未配置正式 keystore 时回退到 Android 默认 debug 签名，可直接安装（需允许「未知来源」）。正式上架请设置环境变量 `ANDROID_KEYSTORE_FILE` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD`，私钥不要提交到仓库。
+
+---
+
+## 二、功能地图
+
+| 模块 | 基础版 | 高级版（¥19.90 终身） |
+|---|---|---|
+| 通知监听自动识别收支 | ✅ | ✅ |
+| 无障碍节点树 + OCR 兜底 | ✅（play 需手动开启实验功能） | ✅ |
+| 手动补记（磁贴/小组件/分享） | ✅ | ✅ |
+| 待确认队列、去重、审计日志 | ✅ | ✅ |
+| CSV / 加密备份导出 | ✅ | ✅ |
+| 支付宝/微信账单 CSV 导入识别 | ❌ | ✅ |
+| 月度/年度支出限额与超出提醒 | ❌ | ✅ |
+| 目标攒钱计划 | ❌ | ✅ |
+
+**cn flavor 上线前必做**：把 `app/build.gradle` 中 `LICENSE_ENDPOINT` 改为你自己的授权校验服务地址。App 会把用户输入的授权码 POST 到该地址，返回 HTTP 200 即激活。
+
+---
+
+## 三、三通道与线程模型
+
+```
+通道1 NotificationListenerService（主线程）→ 包名白名单 → 关键词快筛 → IngestPipeline
+通道2 AccessibilityService（主线程）→ 包名白名单 → 关键词快筛 → 节点树(depth≤30) → OCR(仅缺金额时, API34+) → IngestPipeline
+通道3 Tile / Widget / 分享 / 常驻通知 → IngestPipeline
+
+IngestPipeline（Default→IO）：BigDecimal 解析 → 置信度 → sha256 指纹 → 邻近窗口查重 → Room 事务(写交易+审计) → <0.6 进待确认
+```
+
+无障碍服务**只读不注入**：未声明 `canPerformGestures`，无 `dispatchGesture` / `performAction`。银行 App 的 FLAG_SECURE 窗口截图失败时，落候选队列并进入待确认，绝不猜测金额。
+
+---
+
+## 四、里程碑验收自测清单
+
+### M1 工程骨架 + 数据层 + 四屏
+- [ ] CI 成功产出两个 flavor 的 APK
+- [ ] 冷启动后四屏可切换，底部导航正常
+- [ ] 手动记一笔 1,234.56 元，流水页显示精确金额
+- [ ] 飞行模式下手动记账可用
+  ```
+  adb shell cmd connectivity airplane-mode enable
+  adb install -r app-play-debug.apk
+  ```
+
+### M2 通知监听 + 解析引擎
+- [ ] 授权通知监听后，支付宝付款通知 2 秒内入库
+  ```
+  adb shell cmd notification allow_listener com.autoledger.zeroledger.play/com.autoledger.zeroledger.capture.LedgerNotificationListenerService
+  adb shell dumpsys notification --noredact | grep -i listener
+  ```
+- [ ] 单元测试全绿：`./gradlew testPlayDebugUnitTest`
+- [ ] 「尾号1234」不被误判为金额
+- [ ] 低置信度记录显示红点并进入待确认
+
+### M3 无障碍 + 去重合并
+- [ ] 开启无障碍后，微信支付结果页 3 秒内入库
+  ```
+  adb shell settings put secure enabled_accessibility_services com.autoledger.zeroledger.play/com.autoledger.zeroledger.capture.LedgerAccessibilityService
+  adb shell settings put secure accessibility_enabled 1
+  ```
+- [ ] 同一笔交易被两个通道捕获，数据库只有一条，sources 含两个通道
+- [ ] 银行 App（FLAG_SECURE）不崩溃，落入待确认
+- [ ] 单次节点遍历日志 < 15ms：`adb logcat -s A11yCapture`
+
+### M4 对账 / 导出 / 双 flavor / 上架
+- [ ] 导出 CSV 用 Excel 打开中文不乱码（UTF-8 BOM）
+- [ ] 导入支付宝/微信账单 CSV 能识别差异三类
+- [ ] 功耗自检页展示近 7 天数据
+- [ ] 权限白名单断言通过：
+  ```
+  python3 scripts/check_permissions.py app/build/intermediates/merged_manifest/playDebug/AndroidManifest.xml
+  aapt2 dump badging app-play-debug.apk | grep uses-permission
+  ```
+- [ ] play flavor 未授予无障碍时，全部核心功能可用
+
+---
+
+## 五、需要你手动完成的系统操作
+
+1. **授权通知监听**：设置 → 通知 → 通知使用权 → 开启零账。
+2. **授权无障碍**（可选/实验）：设置 → 无障碍 → 已下载的服务 → 零账。play flavor 需先在设置页动态启用组件。
+3. **Play 控制台配置商品**：创建一次性商品 ID `premium_lifetime`，价格 ¥19.90。
+4. **签名**：配置正式 keystore（见第一节）。
+5. **国内授权服务**：部署 `LICENSE_ENDPOINT` 并替换地址。
+
+---
+
+## 六、Google Play Accessibility API 声明文案
+
+> 本应用使用 AccessibilityService 读取支付宝、微信及银行 App 支付结果页面上的文字，用于自动识别交易金额、商户与时间并记账。
+> 该服务**不执行点击、手势注入或任何自动化操作**，不代用户操作设备；不读取白名单应用之外的任何界面内容。
+> 所有采集到的信息仅保存在本机加密数据库中，**不上传、不共享给第三方**。
+> 核心记账功能在该权限未授予时可通过通知监听与手动入口完整使用，该权限不是使用应用的前提条件。
+
+## 七、隐私政策要点
+
+不收集、不上传、不共享。数据位置：本机 `ledger.db`（SQLCipher 加密，密钥由 Android Keystore 包裹）。联网仅发生在用户主动购买/激活高级版时。一键删除入口：设置 → 一键销毁全部数据。
