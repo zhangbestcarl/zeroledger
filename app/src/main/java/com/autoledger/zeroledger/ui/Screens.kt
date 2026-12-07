@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.align
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -326,12 +325,14 @@ fun TodayScreen(vm: MainViewModel, quickAddKey: Int = 0) {
             Spacer(Modifier.height(80.dp))
         }
 
-        FloatingActionButton(
-            onClick = { showAdd = true },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-            containerColor = MaterialTheme.colorScheme.primary
-        ) {
-            Icon(Icons.Default.Add, contentDescription = "记一笔")
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) {
+            FloatingActionButton(
+                onClick = { showAdd = true },
+                modifier = Modifier.padding(16.dp),
+                containerColor = MaterialTheme.colorScheme.primary
+            ) {
+                Icon(Icons.Default.Add, contentDescription = "记一笔")
+            }
         }
     }
 
