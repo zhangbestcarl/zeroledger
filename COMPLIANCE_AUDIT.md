@@ -18,23 +18,45 @@
 | 6 | 对账报告只显示头部，不显示差异条目 | 用户看不到「缺失/重复/金额不符」 | 点击报告弹出差异明细对话框 |
 | 7 | 无隐私政策同意流程 | 违反《个人信息保护法》告知同意要求 | 新增首启 `PrivacyConsentScreen`，未同意不进入主界面 |
 
-### A2. 遗留问题（不阻塞编译，但影响体验/合规）
+### A2. 遗留问题跟踪
 
-| # | 问题 | 严重度 | 建议 |
+| # | 问题 | 状态 | 处理方式 |
 |---|---|---|---|
-| 1 | `MainViewModel.today` 的日期区间在 ViewModel 创建时固定，跨天不刷新 | 中 | App 常驻跨零点时今日数据会错位；后续改用 `flatMapLatest` + 日期 StateFlow |
-| 2 | `MainActivity` 未处理 `onNewIntent`，App 已在前台时再次分享不会弹解析框 | 低 | 改用 `StateFlow` 承载分享文本 |
-| 3 | 长按编辑只支持改类别和删除，不支持改金额/时间 | 中 | 补编辑表单 |
-| 4 | 磁贴/小组件的 `open_quick_add` extra 未被消费，进来不会自动弹快速记账 | 低 | 读取 extra 后自动打开 `QuickAddDialog` |
-| 5 | 快速记账的类别固定「餐饮」，不可选 | 低 | 加类别选择器 |
-| 6 | 权限被系统回收后无主动提示（仅设置页显示状态） | 低 | 首页加一次性提示 |
-| 7 | `BudgetAlertWorker` 用 `Long * Float` 算阈值 | 低 | 改 BigDecimal，与金额规范一致 |
+| 1 | `MainViewModel.today` 的日期区间在 ViewModel 创建时固定，跨天不刷新 | ✅ 已修 | 改 `dayRangeFlow` + `flatMapLatest`，到下个本地零点自动重算 |
+| 2 | App 已在前台时再次分享不弹解析框 | ✅ 已修 | `onNewIntent` 写入 `StateFlow<LaunchRequest>`，Compose 按 `requestId` 响应 |
+| 3 | 长按编辑不支持改金额 | 🟡 部分 | 已支持改金额（识别错误最常见的就是金额）；改发生时间仍未做 |
+| 4 | 磁贴/小组件的 `open_quick_add` 未被消费 | ✅ 已修 | 统一为 `MainActivity.EXTRA_QUICK_ADD`，进来直接弹快速记账 |
+| 5 | 快速记账类别固定「餐饮」 | ✅ 已修 | 加 8 类类别选择器，与规则表类别对齐 |
+| 6 | 权限被系统回收后无主动提示 | ⬜ 未修 | 首页一次性提示，仍待补 |
+| 7 | `BudgetAlertWorker` 用 `Long * Float` 算阈值 | ✅ 已修 | 改 BigDecimal；同时修正「用当前月而非预算行自身年月算区间」「多预算共用同一通知 ID 互相覆盖」「每日重复提醒」三个连带缺陷 |
 
-### A3. 编译风险（本机无工具链，未实测）
+### A3. 编译与构建状态（已在 CI 实测）
 
-- `compileSdk 36` + AGP 8.9.2 的组合需 CI 首次运行确认；若报 SDK 版本不兼容，把 AGP 升到 8.10+。
-- Play Billing 7.1.0 的 `queryProductDetails` / `queryPurchasesAsync` ktx 扩展已按官方文档核对，仍以 CI 编译结果为准。
-- 本项目**未经真机运行**，以上均为静态审查结论。
+`compileSdk 36` + AGP 8.9.2 + Kotlin 2.1.20 + KSP 2.1.20-1.0.31 组合已在 GitHub Actions 上实测通过，
+run `47761330691` 全绿（13 个步骤全部 success），产出：
+
+| 产物 | 包名 | 版本 | 大小 |
+|---|---|---|---|
+| `app-play-debug.apk` | `com.autoledger.zeroledger.play` | 1.0.0-play (code 1) | 83 MB |
+| `app-cn-debug.apk` | `com.autoledger.zeroledger.cn` | 1.0.0-cn (code 1) | 83 MB |
+
+体积主要来自 ML Kit bundled 中文模型与 4 个 ABI 的 `libsqlcipher.so`（arm64-v8a / armeabi-v7a / x86 / x86_64）。
+若只需真机安装，可在 `defaultConfig` 加 `ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }` 省掉约 11 MB。
+
+CI 实测放行的权限（两个 flavor 完全一致，cn 版无 `BILLING`）：
+
+```
+INTERNET, POST_NOTIFICATIONS, USE_BIOMETRIC, VIBRATE, RECEIVE_BOOT_COMPLETED,
+WAKE_LOCK, FOREGROUND_SERVICE, ACCESS_NETWORK_STATE, com.android.vending.BILLING(仅 play)
+```
+
+其中 `WAKE_LOCK` / `FOREGROUND_SERVICE` / `ACCESS_NETWORK_STATE` 由 WorkManager 注入，
+`BILLING` 由 Play Billing 注入，`<applicationId>.<flavor>.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`
+是 AGP 为 targetSdk 33+ 动态广播自行生成的签名级权限——都不构成对外索取。
+**`READ_SMS` / `RECEIVE_SMS` / `READ_CALL_LOG` / `QUERY_ALL_PACKAGES` 均不存在**，与设计约束一致。
+
+仍未覆盖的部分：**尚未在真机上跑过**，三个采集通道（通知监听 / 无障碍节点树 / OCR 兜底）的
+实际识别率、功耗与省电策略表现需真机验证；`cn` flavor 的 `LICENSE_ENDPOINT` 仍是占位地址。
 
 ---
 
