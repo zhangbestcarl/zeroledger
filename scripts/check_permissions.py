@@ -11,6 +11,10 @@ import sys
 import xml.etree.ElementTree as ET
 
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+# 应用自身的包名前缀。AGP 会为 processFlavor 生成 <applicationId>.<flavor> 的
+# 签名级权限（DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION），这类自有权限
+# 不对外索取任何东西，不属于需要审计的系统权限。
+APP_NAMESPACE = "com.autoledger.zeroledger"
 # 我们自己声明的权限 + 依赖库自动注入的权限（库没法不带，属于必要项）
 ALLOWED = {
     # 应用自身声明
@@ -86,6 +90,10 @@ def main() -> int:
         name = node.get(ANDROID_NS + "name")
         if name:
             found.add(name)
+    own = {p for p in found if p.startswith(APP_NAMESPACE)}
+    found -= own
+    if own:
+        print("self-declared permissions (ignored):", sorted(own))
     extra = found - ALLOWED
     banned = found & FORBIDDEN
     if extra or banned:
