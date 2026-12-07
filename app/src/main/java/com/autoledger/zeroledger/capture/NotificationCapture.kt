@@ -33,12 +33,17 @@ class LedgerNotificationListenerService : NotificationListenerService() {
         // ① 包名白名单前置过滤 —— 保证低功耗的关键
         if (pkg !in WHITELIST) return
 
-        val extras = notification.notification.extras ?: return
+        val inner = notification.notification
+        val extras = inner.extras ?: return
+        // 只取公开 SDK 里可见的 key；tickerText 是 Notification 的字段而不是 extra，
+        // EXTRA_TICKER_TEXT 在公开 stub 里不可见，直接读字段更稳
         val text = listOf(
-            Notification.EXTRA_TEXT,
             Notification.EXTRA_TITLE,
-            Notification.EXTRA_TICKER_TEXT
+            Notification.EXTRA_TEXT,
+            Notification.EXTRA_SUB_TEXT,
+            Notification.EXTRA_BIG_TEXT
         ).mapNotNull { key -> extras.getCharSequence(key)?.toString() }
+            .plus(inner.tickerText?.toString() ?: "")
             .filter { it.isNotBlank() }
             .joinToString(" ")
 
