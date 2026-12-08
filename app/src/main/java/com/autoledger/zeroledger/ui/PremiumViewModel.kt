@@ -82,13 +82,6 @@ class PremiumViewModel @Inject constructor(
         }
     }
 
-    fun importCsv(text: String, channel: String) {
-        viewModelScope.launch {
-            val n = importer.import(text, channel)
-            _message.emit("已导入 $n 笔")
-        }
-    }
-
     fun reconcileCsv(text: String, channel: String) {
         viewModelScope.launch {
             reconciler.reconcile(text, channel)
