@@ -54,6 +54,8 @@ object SecureBackup {
                 out.write(iv)
                 out.write(ByteBuffer.allocate(4).putInt(DEFAULT_ITERATIONS).array())
                 out.write(body)
+                // use{} 的返回值就是密封结果；漏掉这一行会上报 "expected ByteArray, actual Unit"
+                out.toByteArray()
             }
         } finally {
             key.fill(0)
