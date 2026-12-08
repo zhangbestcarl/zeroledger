@@ -44,20 +44,37 @@ run `47761330691` 全绿（13 个步骤全部 success），产出：
 若只需真机安装，可在 `defaultConfig` 加 `ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }` 省掉约 11 MB。
 
 最新决策：**取消功能分级，全部功能免费开放**。已移除 Play Billing 与授权码依赖，
-Manifest 不再申请 `INTERNET`。CI 上一版实测放行的权限（新版本预计更少）：
+Manifest 不再申请 `INTERNET`。后又清理掉两个"声明了但代码从未调用"的权限
+（`USE_BIOMETRIC`、`VIBRATE`）——声明不用的权限会让隐私政策无法自证。
+当前权限清单：
 
 ```
-INTERNET(已移除), POST_NOTIFICATIONS, USE_BIOMETRIC, VIBRATE, RECEIVE_BOOT_COMPLETED,
-WAKE_LOCK, FOREGROUND_SERVICE, ACCESS_NETWORK_STATE, com.android.vending.BILLING(已移除)
+POST_NOTIFICATIONS, RECEIVE_BOOT_COMPLETED,            ← 应用自身声明
+WAKE_LOCK, FOREGROUND_SERVICE, ACCESS_NETWORK_STATE     ← WorkManager 注入
 ```
 
 其中 `WAKE_LOCK` / `FOREGROUND_SERVICE` / `ACCESS_NETWORK_STATE` 由 WorkManager 注入，
 `<applicationId>.<flavor>.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` 是 AGP 为 targetSdk 33+
 动态广播自行生成的签名级权限——都不构成对外索取。
-**`READ_SMS` / `RECEIVE_SMS` / `READ_CALL_LOG` / `QUERY_ALL_PACKAGES` 均不存在**，与设计约束一致。
+**`INTERNET` / `BILLING` / `AD_ID` / `READ_SMS` / `RECEIVE_SMS` / `READ_CALL_LOG` /
+`QUERY_ALL_PACKAGES` 均不存在**，且 `scripts/check_permissions.py` 已把这些从"允许"改为"禁止"，
+一旦被依赖重新注入，CI 直接失败。
 
 仍未覆盖的部分：三个采集通道（通知监听 / 无障碍节点树 / OCR 兜底）的实际识别率、功耗
 与省电策略需持续真机验证。
+
+### A4. 2026-12-08 加固（签名 / 导出 / 政策）
+
+| # | 事项 | 处置 |
+|---|---|---|
+| 1 | release 缺 keystore 时静默回退 debug 签名 | 移除回退；新增 `verifyReleaseSigning` 挂在 `preReleaseBuild`，缺项即中断并打印修复指令。标准 debug keystore 口令公开，同证书同包名可覆盖安装并继承数据目录，属真实降级风险 |
+| 2 | 无发布密钥 | 提供 `scripts/make_keystore.py`（Python 生成 PKCS12，无需 JDK）+ `docs/RELEASE_SIGNING.md`；预生成一份 RSA 4096 / 25 年的密钥，`keys/` 已加入 `.gitignore` |
+| 3 | 导出为明文 CSV | 改为 PBKDF2-HMAC-SHA256(210k) + AES-256-GCM 容器（`.zlb`），密码由用户设置且不保存；私有目录最多保留 3 份并提供「清理导出文件」；附 `scripts/decrypt_backup.py` 供桌面端解密 |
+| 4 | 隐私政策只有一句话弹窗 | 新增应用内整页政策（同意页与设置页均可进入），权限逐条说明；另出 `docs/PRIVACY_POLICY.md`（含英文摘要）与 `docs/STORE_COMPLIANCE.md`（无障碍声明、通知使用权说明、数据安全表单答案） |
+
+尚未完成：workflow 里接签名步骤需要在 GitHub 网页上改 `.github/workflows/build.yml`
+（本机令牌缺 `workflow` 权限，GitHub 拒绝任何该路径的写入）；可直接粘贴的片段放在
+`docs/workflow-signing-snippet.yml`。
 
 ---
 

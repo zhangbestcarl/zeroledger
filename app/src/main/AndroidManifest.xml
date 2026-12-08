@@ -8,9 +8,8 @@
     -->
     <!-- 依赖库仍可能声明 INTERNET；显式移除，确保包里没有任何联网能力 -->
     <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <!-- 只保留实际用到的权限：声明了却不用过不了隐私政策的自查 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
-    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application

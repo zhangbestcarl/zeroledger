@@ -2,3 +2,12 @@
 .gradle/
 build/
 local.properties
+
+# 签名材料：绝不能进仓库（scripts/make_keystore.py 默认写入 keys/）
+keys/
+*.p12
+*.jks
+*.keystore
+
+# 导出的加密备份
+*.zlb

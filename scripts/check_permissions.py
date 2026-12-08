@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """断言合并后 Manifest 的权限不超出白名单。
 
-用户已确认：INTERNET 为正式豁免，仅用于高级版购买/授权校验。
-其余任何新增权限都会导致 CI 失败。
+产品决策：全功能免费、完全离线。因此 INTERNET 已从"豁免"转为"禁止"——
+它一旦被任何依赖重新注入，构建即失败，而不是等到隐私政策对不上才发现。
 """
 import glob
 import os
@@ -15,23 +15,27 @@ ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 # 签名级权限（DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION），这类自有权限
 # 不对外索取任何东西，不属于需要审计的系统权限。
 APP_NAMESPACE = "com.autoledger.zeroledger"
-# 我们自己声明的权限 + 依赖库自动注入的权限（库没法不带，属于必要项）
+# 应用自身声明的权限 + 依赖库自动注入的权限（库没法不带，属于必要项）
 ALLOWED = {
-    # 应用自身声明
-    "android.permission.INTERNET",              # 仅高级版购买/授权校验
+    # 应用自身声明：只用真在用的两个
     "android.permission.POST_NOTIFICATIONS",
-    "android.permission.USE_BIOMETRIC",
-    "android.permission.VIBRATE",
     "android.permission.RECEIVE_BOOT_COMPLETED",
     # WorkManager 注入
     "android.permission.WAKE_LOCK",
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
     "android.permission.ACCESS_NETWORK_STATE",
-    # Play Billing 注入（仅 play flavor 有）
-    "com.android.vending.BILLING",
 }
 FORBIDDEN = {
+    # 离线承诺：这条最硬，回归即失败
+    "android.permission.INTERNET",
+    # 无支付/广告，回归即失败
+    "com.android.vending.BILLING",
+    "com.google.android.gms.permission.AD_ID",
+    # 声明了却没用（曾声明过 USE_BIOMETRIC / VIBRATE，代码里从未调用，已删）
+    "android.permission.USE_BIOMETRIC",
+    "android.permission.VIBRATE",
+    # 隐私边界
     "android.permission.READ_SMS",
     "android.permission.RECEIVE_SMS",
     "android.permission.READ_CALL_LOG",

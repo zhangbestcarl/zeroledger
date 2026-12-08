@@ -70,6 +70,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.autoledger.zeroledger.data.io.SecureBackup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -555,6 +557,9 @@ fun SettingsScreen(vm: MainViewModel, context: Context) {
     val scope = rememberCoroutineScope()
     var showPrivacy by remember { mutableStateOf(false) }
     var showDestroy by remember { mutableStateOf(false) }
+    var showExport by remember { mutableStateOf(false) }
+    /** 导出/清理的一次性结果提示 */
+    var exportInfo by remember { mutableStateOf<String?>(null) }
     /** 授权引导弹窗：notification / accessibility */
     var guide by remember { mutableStateOf<String?>(null) }
 
@@ -654,17 +659,16 @@ fun SettingsScreen(vm: MainViewModel, context: Context) {
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         PremiumFeatures(premiumVM)
+
+        Spacer(Modifier.height(4.dp))
+        TextButton(onClick = { showExport = true }) { Text("导出加密备份") }
         TextButton(onClick = {
-            scope.launch {
-                val uri = premiumVM.exportCsvFile(context)
-                val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                    type = "text/csv"
-                    putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                context.startActivity(android.content.Intent.createChooser(intent, "导出账目 CSV"))
-            }
-        }) { Text("导出 CSV 备份") }
+            val n = premiumVM.clearExports(context)
+            exportInfo = if (n > 0) "已清理 $n 个备份文件" else "没有需要清理的备份文件"
+        }) { Text("清理导出文件") }
+        exportInfo?.let {
+            Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+        }
 
         Spacer(Modifier.height(16.dp))
         Text("功耗自检（近 7 天）", style = MaterialTheme.typography.titleMedium)
@@ -674,14 +678,38 @@ fun SettingsScreen(vm: MainViewModel, context: Context) {
         }
 
         Spacer(Modifier.height(16.dp))
-        TextButton(onClick = { showPrivacy = true }) { Text("隐私说明与数据删除") }
+        TextButton(onClick = { showPrivacy = true }) { Text("隐私政策与数据删除") }
         TextButton(onClick = { showDestroy = true }) { Text("一键销毁全部数据") }
     }
 
     if (showPrivacy) {
-        AlertDialog(onDismissRequest = { showPrivacy = false }, title = { Text("隐私说明") },
-            text = { Text("记账数据仅存本机加密数据库，不上传、不共享、不需要账号。应用不申请联网权限，可在设置页一键销毁全部数据。") },
-            confirmButton = { TextButton(onClick = { showPrivacy = false }) { Text("知道了") } })
+        PrivacyPolicyDialog(onDismiss = { showPrivacy = false })
+    }
+    if (showExport) {
+        ExportBackupDialog(
+            onDismiss = { showExport = false },
+            onExport = { pw ->
+                scope.launch {
+                    runCatching { premiumVM.exportBackup(context, pw) }
+                        .onSuccess { result ->
+                            exportInfo = buildString {
+                                append("已导出加密备份（")
+                                append(result.bytes / 1024)
+                                append(" KB）")
+                                if (result.pruned > 0) append("，清理了 ${result.pruned} 个旧文件")
+                            }
+                            val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                type = "application/octet-stream"
+                                putExtra(android.content.Intent.EXTRA_STREAM, result.uri)
+                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(android.content.Intent.createChooser(intent, "保存或分享加密备份"))
+                        }
+                        .onFailure { exportInfo = "导出失败：${it.message}" }
+                }
+                showExport = false
+            }
+        )
     }
     if (showDestroy) {
         AlertDialog(onDismissRequest = { showDestroy = false }, title = { Text("确认销毁？") },
@@ -997,10 +1025,74 @@ fun enableAccessibilityComponent(context: Context) {
     }
 }
 
+/**
+ * 导出加密备份。
+ * 刻意要求两遍输入：备份是一次性动作，密码错了没有找回渠道，
+ * 这里多花十秒胜过用户几个月后拿着一份打不开的文件。
+ */
+@Composable
+fun ExportBackupDialog(onDismiss: () -> Unit, onExport: (String) -> Unit) {
+    var pw1 by remember { mutableStateOf("") }
+    var pw2 by remember { mutableStateOf("") }
+    val canExport = SecureBackup.isValidPassword(pw1) && pw1 == pw2
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("导出加密备份") },
+        text = {
+            Column {
+                Text(
+                    "备份文件用你设置的密码加密（AES-256-GCM）。密码不保存在任何地方，" +
+                        "忘记后无法恢复，请自行记牢。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = pw1,
+                    onValueChange = { pw1 = it },
+                    label = { Text("设置密码（至少 ${SecureBackup.MIN_PASSWORD_LENGTH} 位）") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = pw2,
+                    onValueChange = { pw2 = it },
+                    label = { Text("再输入一次") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (pw2.isNotEmpty() && pw1 != pw2) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "两次输入不一致",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onExport(pw1) }, enabled = canExport) { Text("导出") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+}
+
 /** 首次启动隐私政策与权限用途告知，必须主动勾选同意 */
 @Composable
 fun PrivacyConsentScreen(onAccept: () -> Unit) {
     var checked by remember { mutableStateOf(false) }
+    var showPolicy by remember { mutableStateOf(false) }
+
+    if (showPolicy) {
+        PrivacyPolicyDialog(onDismiss = { showPolicy = false })
+    }
+
     Column(
         modifier = Modifier.fillMaxSize().padding(24.dp).verticalScroll(rememberScrollState())
     ) {
@@ -1036,10 +1128,13 @@ fun PrivacyConsentScreen(onAccept: () -> Unit) {
         Spacer(Modifier.height(12.dp))
         Text("4. 你的权利", style = MaterialTheme.typography.titleSmall)
         Text(
-            "可随时在设置页关闭任一通道，或「一键销毁全部数据」彻底删除本机账目。",
+            "可随时在设置页关闭任一通道，或「一键销毁全部数据」彻底删除本机账目。" +
+                "导出备份时文件由你自己的密码加密，密码只在你手上。",
             style = MaterialTheme.typography.bodySmall
         )
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(8.dp))
+        TextButton(onClick = { showPolicy = true }) { Text("查看完整隐私政策（含全部权限逐条说明）") }
+        Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = { checked = it })
             Text("我已阅读并同意上述说明与隐私政策", style = MaterialTheme.typography.bodyMedium)

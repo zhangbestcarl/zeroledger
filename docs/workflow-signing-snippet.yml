@@ -1,0 +1,48 @@
+# 可直接粘贴到 .github/workflows/build.yml 的签名步骤
+#
+# 插入位置：紧接在 "Build cn debug APK" 步骤之后、权限断言之前。
+# 前置：已按 docs/RELEASE_SIGNING.md 配好 5 个 Secrets。
+# 行为：secret 存在才构建 release；不存在则整段跳过，只出 debug 包。
+
+      - name: Decode release keystore
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/signing"
+          printf '%s' "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/signing/release.p12"
+          test -s "$RUNNER_TEMP/signing/release.p12"
+          echo "keystore bytes: $(wc -c < "$RUNNER_TEMP/signing/release.p12")"
+
+      - name: Build release APKs (signed)
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        env:
+          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/signing/release.p12
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_TYPE: PKCS12
+        run: ./gradlew assemblePlayRelease assembleCnRelease --no-daemon --stacktrace
+
+      - name: Assert release APKs are not debug-signed
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        run: |
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          found=0
+          for apk in app/build/outputs/apk/*/release/*.apk; do
+            [ -f "$apk" ] || continue
+            found=$((found + 1))
+            echo "== $apk =="
+            "$APKSIGNER" verify --print-certs "$apk" | grep -E "certificate DN|SHA-256"
+            "$APKSIGNER" verify --print-certs "$apk" | grep -q "CN=ZeroLedger Release" \
+              || { echo "ERROR: $apk 不是发布密钥签名"; exit 1; }
+            "$APKSIGNER" verify --print-certs "$apk" | grep -qi "CN=Android Debug" \
+              && { echo "ERROR: $apk 仍是 debug 签名"; exit 1; }
+          done
+          [ "$found" -gt 0 ] || { echo "ERROR: 没有找到 release APK"; exit 1; }
+
+# 同时把 release 产物纳入 artifact 上传（在现有 "Upload APKs" 步骤的 path 里追加两行）：
+#
+#           path: |
+#             app/build/outputs/apk/play/debug/*.apk
+#             app/build/outputs/apk/cn/debug/*.apk
+#             app/build/outputs/apk/play/release/*.apk      # 新增
+#             app/build/outputs/apk/cn/release/*.apk        # 新增

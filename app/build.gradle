@@ -6,6 +6,34 @@ plugins {
     id 'com.google.dagger.hilt.android'
 }
 
+// ---------------------------------------------------------------------------
+// 发布签名载体解析（必须在 android{} 之前完成，signingConfigs 会用到）
+//   A. CI：把 keystore 存成 secret 的 base64，这里还原成文件（runner 路径不可预知）
+//   B. 本地：用 ANDROID_KEYSTORE_FILE 指向已存在的 keystore
+//   两条都缺失 => releaseStoreFile == null => 打包前直接失败，绝不回退 debug 签名
+// ---------------------------------------------------------------------------
+def envOrNull = { String name ->
+    def v = System.getenv(name)
+    (v != null && !v.trim().isEmpty()) ? v.trim() : null
+}
+
+def releaseStoreFile = null
+def keystoreB64 = envOrNull('ANDROID_KEYSTORE_BASE64')
+def keystorePath = envOrNull('ANDROID_KEYSTORE_FILE')
+if (keystoreB64 != null) {
+    def decoded = new File(project.layout.buildDirectory.get().asFile, 'ci-release.keystore')
+    decoded.parentFile.mkdirs()
+    decoded.bytes = Base64.getMimeDecoder().decode(keystoreB64)
+    releaseStoreFile = decoded
+} else if (keystorePath != null) {
+    def f = new File(keystorePath)
+    if (f.exists()) {
+        releaseStoreFile = f
+    } else {
+        logger.warn("[signing] ANDROID_KEYSTORE_FILE 指向的文件不存在：${keystorePath}")
+    }
+}
+
 android {
     namespace 'com.autoledger.zeroledger'
     compileSdk 36
@@ -14,8 +42,8 @@ android {
         applicationId 'com.autoledger.zeroledger'
         minSdk 26
         targetSdk 36
-        versionCode 1
-        versionName '1.0.0'
+        versionCode 2
+        versionName '1.0.1'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         // 全功能免费、完全离线：不再内置任何支付/授权地址
         // play flavor 组件默认禁用，由设置页动态启用；cn flavor 默认启用
@@ -40,15 +68,17 @@ android {
     }
 
     signingConfigs {
-        // CI 未配置正式 keystore 时回退到 Android 默认 debug 签名，
-        // 保证产出的 APK 可直接点击安装（需允许「未知来源」）。
+        // 发布签名只认环境变量，缺任何一项都由 verifyReleaseSigning 明确报错。
+        // 曾经的写法是在缺 keystore 时回退 debug 签名 —— 这对侧载包是真实的降级风险：
+        // 标准 debug keystore 的口令是公开的，任何人都能签一个同包名 APK 覆盖安装并继承数据目录。
         release {
-            def ksPath = System.getenv('ANDROID_KEYSTORE_FILE')
-            if (ksPath != null && !ksPath.isEmpty() && file(ksPath).exists()) {
-                storeFile file(ksPath)
-                storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
-                keyAlias System.getenv('ANDROID_KEY_ALIAS')
-                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+            if (releaseStoreFile != null) {
+                storeFile releaseStoreFile
+                storePassword envOrNull('ANDROID_KEYSTORE_PASSWORD')
+                keyAlias envOrNull('ANDROID_KEY_ALIAS')
+                keyPassword envOrNull('ANDROID_KEY_PASSWORD')
+                // PKCS12 是本仓库脚本生成的默认格式；用 JDK keytool 生成的 JKS 可显式覆盖
+                storeType envOrNull('ANDROID_KEYSTORE_TYPE') ?: 'PKCS12'
             }
         }
     }
@@ -62,13 +92,10 @@ android {
             // 上架前可在验证通过后改为 true 并补 keep rules。
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            def ksPath = System.getenv('ANDROID_KEYSTORE_FILE')
-            if (ksPath != null && !ksPath.isEmpty() && file(ksPath).exists()) {
+            if (releaseStoreFile != null) {
                 signingConfig signingConfigs.release
-            } else {
-                // 未配置正式签名时使用 debug 签名，仅用于分发验证
-                signingConfig signingConfigs.debug
             }
+            // 没有 keystore 时这里不假装能发布：verifyReleaseSigning 会在打包前直接中断
         }
     }
 
@@ -149,4 +176,37 @@ dependencies {
     androidTestImplementation platform('androidx.compose:compose-bom:2025.02.00')
     androidTestImplementation 'androidx.compose.ui:ui-test-junit4'
     debugImplementation 'androidx.compose.ui:ui-test-manifest'
+}
+
+// ---------------------------------------------------------------------------
+// 发布前闸门：release 构建缺签名材料就中断，并给出可直接执行的修复指令
+// 挂在 preReleaseBuild 上，保证在编译产物打包之前失败，不浪费 CI 时间
+// ---------------------------------------------------------------------------
+tasks.register('verifyReleaseSigning') {
+    group = 'verification'
+    description = '检查 release 签名材料是否齐备（缺项中断构建）'
+
+    doLast {
+        def missing = []
+        if (releaseStoreFile == null) {
+            missing << 'ANDROID_KEYSTORE_FILE（本地路径）或 ANDROID_KEYSTORE_BASE64（CI secret）'
+        }
+        ['ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD'].each { name ->
+            if (envOrNull(name) == null) missing << name
+        }
+        if (!missing.isEmpty()) {
+            throw new GradleException(
+                "release 构建需要正式签名材料，缺失以下项：\n  " + missing.join("\n  ") + "\n\n" +
+                "生成方式（本机没有 JDK 也能做）：\n" +
+                "  python scripts/make_keystore.py\n" +
+                "然后按输出把 keystore 的 base64 与口令写入 GitHub Secrets。\n\n" +
+                "只想要一个可安装的验证包时，请改用 debug 变体：./gradlew assemblePlayDebug"
+            )
+        }
+        println "[signing] release keystore: ${releaseStoreFile.name}"
+    }
+}
+
+tasks.matching { it.name == 'preReleaseBuild' }.configureEach {
+    dependsOn 'verifyReleaseSigning'
 }
