@@ -96,6 +96,15 @@ class PremiumViewModel @Inject constructor(
         }
     }
 
+    /** 导入账单文件（CSV / XLSX）：编码嗅探与表头识别都在 BillParser 里 */
+    suspend fun importFile(bytes: ByteArray, channel: String) = importer.importBytes(bytes, channel)
+
+    /** 粘贴文本导入（无文件时的手动路径） */
+    suspend fun importPasted(text: String, channel: String) = importer.importText(text, channel)
+
+    /** 用账单文件做交叉校验 */
+    suspend fun reconcileFile(bytes: ByteArray, channel: String) = reconciler.reconcileBytes(bytes, channel)
+
     suspend fun exportCsv(): String = crypto.exportCsv(repository.allForExport())
 
     /**

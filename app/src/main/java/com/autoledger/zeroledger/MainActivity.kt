@@ -33,6 +33,8 @@ class MainActivity : ComponentActivity() {
         /** 每次新请求取一个不同的 id，用于让 Compose 侧区分"同一个值"和"又发生了一次" */
         val id: Long = 0L,
         val shareText: String? = null,
+        /** 其他应用分享进来的截图；OCR 在界面层做，这里只传 Uri */
+        val imageUri: String? = null,
         val quickAdd: Boolean = false
     )
 
@@ -70,6 +72,7 @@ class MainActivity : ComponentActivity() {
                     AppNavigation(
                         initialShareText = request.shareText,
                         initialQuickAdd = request.quickAdd,
+                        initialImageUri = request.imageUri,
                         requestId = request.id
                     )
                 }
@@ -86,14 +89,26 @@ class MainActivity : ComponentActivity() {
 
     private fun parse(intent: Intent?): LaunchRequest {
         if (intent == null) return LaunchRequest()
-        val shared = if (Intent.ACTION_SEND == intent.action) {
-            intent.getStringExtra(Intent.EXTRA_TEXT)
-        } else null
+        var shared: String? = null
+        var image: String? = null
+        if (Intent.ACTION_SEND == intent.action) {
+            shared = intent.getStringExtra(Intent.EXTRA_TEXT)
+            // 支付成功页分享进来的是图片而不是文本：manifest 声明了 image/*，
+            // 但原来只读 EXTRA_TEXT，所以分享截图进 App 毫无反应。
+            val stream = runCatching {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM)
+            }.getOrNull()
+            if (shared.isNullOrBlank() && stream != null) {
+                image = stream.toString()
+            }
+        }
         val quickAdd = intent.getBooleanExtra(EXTRA_QUICK_ADD, false)
-        val hasRequest = !shared.isNullOrBlank() || quickAdd
+        val hasRequest = !shared.isNullOrBlank() || !image.isNullOrBlank() || quickAdd
         return LaunchRequest(
             id = if (hasRequest) System.nanoTime() else 0L,
             shareText = shared,
+            imageUri = image,
             quickAdd = quickAdd
         )
     }

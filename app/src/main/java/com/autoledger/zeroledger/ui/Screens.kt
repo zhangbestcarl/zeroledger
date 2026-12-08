@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -71,6 +72,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.autoledger.zeroledger.data.io.BillParser
+import com.autoledger.zeroledger.data.parser.CategoryGuesser
 import com.autoledger.zeroledger.data.io.SecureBackup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
@@ -84,7 +87,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-private fun centsLabel(cents: Long): String = BigDecimal(cents).movePointLeft(2).toPlainString()
+internal fun centsLabel(cents: Long): String = BigDecimal(cents).movePointLeft(2).toPlainString()
 private fun timeLabel(ts: Long): String =
     SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(ts))
 
@@ -101,6 +104,7 @@ private fun yuanToCents(text: String): Long = runCatching {
 fun AppNavigation(
     initialShareText: String? = null,
     initialQuickAdd: Boolean = false,
+    initialImageUri: String? = null,
     requestId: Long = 0L
 ) {
     val vm: MainViewModel = hiltViewModel()
@@ -119,6 +123,16 @@ fun AppNavigation(
         if (initialQuickAdd) {
             tab = 0
             quickAddKey += 1
+        }
+        // 其他应用分享截图进来：先离线 OCR，再走与文本分享完全相同的确认入库流程。
+        // 之前 manifest 声明了 image/* 但代码只读 EXTRA_TEXT，所以截图分享进来毫无反应。
+        if (!initialImageUri.isNullOrBlank()) {
+            tab = 0
+            val uri = runCatching { android.net.Uri.parse(initialImageUri) }.getOrNull()
+            if (uri != null) {
+                val text = vm.recognizeScreenshot(context, uri)
+                if (!text.isNullOrBlank()) shareText = text
+            }
         }
     }
 
@@ -140,8 +154,9 @@ fun AppNavigation(
             val items = listOf(
                 Triple("今日", Icons.Default.Home, 0),
                 Triple("流水", Icons.Default.List, 1),
-                Triple("对账", Icons.Default.DateRange, 2),
-                Triple("设置", Icons.Default.Settings, 3)
+                Triple("分析", Icons.Default.PieChart, 2),
+                Triple("对账", Icons.Default.DateRange, 3),
+                Triple("设置", Icons.Default.Settings, 4)
             )
             NavigationBar {
                 items.forEach { (label, icon, index) ->
@@ -171,8 +186,9 @@ fun AppNavigation(
             when (tab) {
                 0 -> TodayScreen(vm, quickAddKey)
                 1 -> LedgerScreen(vm)
-                2 -> ReconcileScreen(vm, context)
-                3 -> SettingsScreen(vm, context)
+                2 -> AnalyticsScreen(vm)
+                3 -> ReconcileScreen(vm, context)
+                4 -> SettingsScreen(vm, context)
             }
         }
     }
@@ -198,6 +214,22 @@ fun TodayScreen(vm: MainViewModel, quickAddKey: Int = 0) {
     var showAdd by remember { mutableStateOf(false) }
     var notifGranted by remember { mutableStateOf(isNotificationListenerGranted(context)) }
     var a11yGranted by remember { mutableStateOf(isAccessibilityGranted(context)) }
+
+    // 从截图识别：相册或系统截图里选一张支付成功页，离线 OCR 后走同一解析管道
+    val scope = rememberCoroutineScope()
+    var ocrText by remember { mutableStateOf<String?>(null) }
+    var ocrBusy by remember { mutableStateOf(false) }
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            ocrBusy = true
+            scope.launch {
+                val text = vm.recognizeScreenshot(context, uri)
+                ocrBusy = false
+                ocrText = text?.takeIf { it.isNotBlank() }
+                    ?: "没有识别到文字，请换一张更清晰的支付成功截图"
+            }
+        }
+    }
 
     // 磁贴 / 小组件点进来：直接弹快速记账，不用再手动找按钮
     LaunchedEffect(quickAddKey) {
@@ -324,6 +356,13 @@ fun TodayScreen(vm: MainViewModel, quickAddKey: Int = 0) {
             } else {
                 today.items.take(4).forEach { TxnRow(it, onConfirm = null) }
             }
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = { imagePicker.launch("image/*") },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (ocrBusy) "识别中…" else "从截图识别记账")
+            }
             Spacer(Modifier.height(80.dp))
         }
 
@@ -346,6 +385,25 @@ fun TodayScreen(vm: MainViewModel, quickAddKey: Int = 0) {
         },
         onParse = { text -> vm.parseShared(text) }
     )
+
+    ocrText?.let { text ->
+        AlertDialog(
+            onDismissRequest = { ocrText = null },
+            title = { Text("截图识别结果") },
+            text = {
+                Column(modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                    Text(text.take(500), style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.parseShared(text)
+                    ocrText = null
+                }) { Text("解析入库") }
+            },
+            dismissButton = { TextButton(onClick = { ocrText = null }) { Text("取消") } }
+        )
+    }
 }
 
 /** 首页顶部的自动记账状态条：一眼看出是否生效，一键就能继续开启 */
@@ -496,25 +554,147 @@ fun LedgerScreen(vm: MainViewModel) {
 fun ReconcileScreen(vm: MainViewModel, context: Context) {
     val premiumVM: PremiumViewModel = hiltViewModel()
     val reports by premiumVM.reports.collectAsState()
-    var csvText by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+
+    // 渠道默认自动识别：选错渠道会让整份账单归错，而文件前言里本来就写着是哪家的
+    var autoChannel by remember { mutableStateOf(true) }
     var channel by remember { mutableStateOf(TxChannel.ALIPAY) }
+    var pickedBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var pickedName by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var resultText by remember { mutableStateOf<String?>(null) }
+    var pasteText by remember { mutableStateOf("") }
+
+    val effectiveChannel = if (autoChannel) BillParser.AUTO_CHANNEL else channel
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        uri?.let { csvText = readText(context, it) }
+        if (uri != null) {
+            val bytes = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull()
+            if (bytes == null || bytes.isEmpty()) {
+                resultText = "读不到文件内容。若是云盘里的文件，请先下载到本机再选。"
+            } else {
+                pickedBytes = bytes
+                pickedName = uri.lastPathSegment?.substringAfterLast('/')
+                resultText = null
+            }
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState())) {
-        Text("账单 CSV 交叉校验", style = MaterialTheme.typography.titleMedium)
-        Text("全部功能免费开放，无需订阅或激活。", style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(8.dp))
-        Button(onClick = { picker.launch("text/csv") }) { Text("选择支付宝/微信账单 CSV") }
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(value = csvText, onValueChange = { csvText = it },
-            label = { Text("或直接粘贴 CSV 内容") }, modifier = Modifier.fillMaxWidth(), minLines = 3)
-        Spacer(Modifier.height(8.dp))
-        Button(onClick = { premiumVM.reconcileCsv(csvText, channel) }, modifier = Modifier.fillMaxWidth()) {
-            Text("生成差异报告")
+        Text("导入历史账单", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "支持支付宝、微信导出的 CSV 与 Excel(.xlsx)。GBK / UTF-8 编码、表头不在首行都能识别。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(10.dp))
+
+        Row {
+            ChannelChip("自动识别", autoChannel) { autoChannel = true }
+            ChannelChip("支付宝", !autoChannel && channel == TxChannel.ALIPAY) {
+                autoChannel = false; channel = TxChannel.ALIPAY
+            }
+            ChannelChip("微信", !autoChannel && channel == TxChannel.WECHAT) {
+                autoChannel = false; channel = TxChannel.WECHAT
+            }
         }
+
+        Spacer(Modifier.height(10.dp))
+        Button(onClick = { picker.launch("*/*") }, modifier = Modifier.fillMaxWidth()) {
+            Text("选择账单文件")
+        }
+        pickedName?.let { name ->
+            Text(
+                "已选择：$name · ${(pickedBytes?.size ?: 0) / 1024} KB",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = {
+                    pickedBytes?.let { bytes ->
+                        busy = true
+                        resultText = null
+                        scope.launch {
+                            val r = runCatching { premiumVM.importFile(bytes, effectiveChannel) }
+                            busy = false
+                            resultText = r.map { it.describe() }
+                                .getOrElse { "导入失败：${it.message}" }
+                        }
+                    }
+                },
+                enabled = pickedBytes != null && !busy,
+                modifier = Modifier.weight(1f)
+            ) { Text(if (busy) "处理中…" else "导入到账目") }
+
+            OutlinedButton(
+                onClick = {
+                    pickedBytes?.let { bytes ->
+                        busy = true
+                        resultText = null
+                        scope.launch {
+                            val r = runCatching { premiumVM.reconcileFile(bytes, effectiveChannel) }
+                            busy = false
+                            resultText = r.map { "已生成差异报告，见下方列表" }
+                                .getOrElse { "校验失败：${it.message}" }
+                        }
+                    }
+                },
+                enabled = pickedBytes != null && !busy,
+                modifier = Modifier.weight(1f)
+            ) { Text("仅交叉校验") }
+        }
+
+        resultText?.let { msg ->
+            Spacer(Modifier.height(8.dp))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+            ) {
+                Text(
+                    msg,
+                    modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Text("或粘贴账单文本", style = MaterialTheme.typography.titleSmall)
+        OutlinedTextField(
+            value = pasteText,
+            onValueChange = { pasteText = it },
+            label = { Text("从账单里复制的 CSV 内容") },
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 3
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = {
+                    busy = true
+                    resultText = null
+                    scope.launch {
+                        val r = runCatching { premiumVM.importPasted(pasteText, effectiveChannel) }
+                        busy = false
+                        resultText = r.map { it.describe() }.getOrElse { "解析失败：${it.message}" }
+                    }
+                },
+                enabled = pasteText.isNotBlank() && !busy,
+                modifier = Modifier.weight(1f)
+            ) { Text("解析并导入") }
+            OutlinedButton(
+                onClick = { premiumVM.reconcileCsv(pasteText, effectiveChannel) },
+                enabled = pasteText.isNotBlank() && !busy,
+                modifier = Modifier.weight(1f)
+            ) { Text("生成差异报告") }
+        }
+
         Spacer(Modifier.height(16.dp))
         var detailReport by remember { mutableStateOf<Long?>(null) }
         reports.forEach { r ->
@@ -757,16 +937,18 @@ fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     }
 }
 
-/** 商户名 → 类别的即时建议，点选类别后不再被覆盖 */
-private fun guessCategory(merchant: String): String = when {
-    merchant.contains(Regex("咖啡|奶茶|餐|外卖|饭|美团|饿了么|瑞幸|肯德基|麦当劳|茶饮")) -> "餐饮"
-    merchant.contains(Regex("滴滴|打车|地铁|公交|加油|停车|高铁|机票|出行")) -> "交通"
-    merchant.contains(Regex("京东|淘宝|拼多多|超市|便利|商场|优衣库|屈臣氏")) -> "购物"
-    merchant.contains(Regex("电影|游戏|视频|会员|演唱会|KTV|影院")) -> "娱乐"
-    merchant.contains(Regex("医院|药房|药店|体检|挂号|口腔")) -> "医疗"
-    merchant.contains(Regex("房租|物业|水电|燃气|宽带|搬家")) -> "居家"
-    else -> "其他"
+/** 渠道选择胶囊：选中用实心按钮，未选中用描边，避免引入实验性的 FilterChip API */
+@Composable
+private fun ChannelChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    if (selected) {
+        Button(onClick = onClick, modifier = Modifier.padding(end = 8.dp)) { Text(label) }
+    } else {
+        OutlinedButton(onClick = onClick, modifier = Modifier.padding(end = 8.dp)) { Text(label) }
+    }
 }
+
+/** 商户名 → 类别的即时建议；规则与账单导入、截图识别共用 CategoryGuesser，避免三处不一致 */
+private fun guessCategory(merchant: String): String = CategoryGuesser.guess(merchant)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -26,12 +27,33 @@ import javax.inject.Inject
 
 data class TodayState(val expenseCents: Long, val incomeCents: Long, val items: List<TransactionEntity>)
 
+/** 分析页的一个切片：类别占比、商户排行共用 */
+data class Slice(val name: String, val cents: Long)
+
+/** 每日支出点，day 是「几号」 */
+data class DayPoint(val day: Int, val cents: Long)
+
+data class AnalyticsState(
+    val year: Int = 0,
+    val month: Int = 0,
+    val expenseCents: Long = 0,
+    val incomeCents: Long = 0,
+    val txCount: Int = 0,
+    val categories: List<Slice> = emptyList(),
+    val daily: List<DayPoint> = emptyList(),
+    val topMerchants: List<Slice> = emptyList()
+) {
+    val balanceCents: Long get() = incomeCents - expenseCents
+    val daysInMonth: Int get() = daily.size
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class MainViewModel @Inject constructor(
     val repository: LedgerRepository,
     val settings: SettingsDataStore,
-    val premium: PremiumManager
+    val premium: PremiumManager,
+    private val ocr: com.autoledger.zeroledger.capture.OcrEngine
 ) : ViewModel() {
 
     /**
@@ -71,6 +93,99 @@ class MainViewModel @Inject constructor(
 
     val isPremium = premium.observePremium()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    // ---------------- 收支分析 ----------------
+
+    /** 0 = 本月，-1 = 上月……只允许往回看 3 年，避免误触到空区间 */
+    private val monthOffset = kotlinx.coroutines.flow.MutableStateFlow(0)
+
+    val analytics: StateFlow<AnalyticsState> = monthOffset
+        .flatMapLatest { offset ->
+            val start = Calendar.getInstance().apply {
+                set(Calendar.DAY_OF_MONTH, 1)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                add(Calendar.MONTH, offset)
+            }
+            val from = start.timeInMillis
+            val year = start.get(Calendar.YEAR)
+            val month = start.get(Calendar.MONTH) + 1
+            val to = Calendar.getInstance().apply {
+                timeInMillis = from
+                add(Calendar.MONTH, 1)
+            }.timeInMillis
+            repository.observeRange(from, to).map { items -> analyze(items, from, year, month) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AnalyticsState())
+
+    fun shiftMonth(delta: Int) {
+        monthOffset.value = (monthOffset.value + delta).coerceIn(-36, 0)
+    }
+
+    /**
+     * 聚合放在 ViewModel 里做，而不是新增一堆 GROUP BY：
+     * 一个月通常几百行，内存聚合的耗时远低于一次 schema 变更带来的迁移风险。
+     * 待确认（PENDING）不计入分析——那是还没确认的识别结果，算进去会虚增支出。
+     */
+    private fun analyze(items: List<TransactionEntity>, from: Long, year: Int, month: Int): AnalyticsState {
+        val settled = items.filter { it.status != "PENDING" }
+        val expense = settled.filter { it.direction == TxDirection.EXPENSE }
+        val income = settled.filter { it.direction == TxDirection.INCOME || it.direction == TxDirection.REFUND }
+
+        val byCategory = expense.groupBy { it.category.ifBlank { "其他" } }
+            .map { (name, list) -> Slice(name, list.sumOf { it.amountCents }) }
+            .sortedByDescending { it.cents }
+
+        val daysInMonth = Calendar.getInstance().apply { timeInMillis = from }
+            .getActualMaximum(Calendar.DAY_OF_MONTH)
+        val perDay = LongArray(daysInMonth)
+        expense.forEach { t ->
+            val day = Calendar.getInstance().apply { timeInMillis = t.occurredAt }
+                .get(Calendar.DAY_OF_MONTH)
+            if (day in 1..daysInMonth) perDay[day - 1] += t.amountCents
+        }
+
+        val topMerchants = expense.groupBy { it.merchant.ifBlank { "未识别商户" } }
+            .map { (name, list) -> Slice(name, list.sumOf { it.amountCents }) }
+            .sortedByDescending { it.cents }
+            .take(5)
+
+        return AnalyticsState(
+            year = year,
+            month = month,
+            expenseCents = expense.sumOf { it.amountCents },
+            incomeCents = income.sumOf { it.amountCents },
+            txCount = settled.size,
+            // 类别只留前 7 个，其余并成「其他」，饼图/条形图才看得清
+            categories = if (byCategory.size > 7) {
+                byCategory.take(6) + Slice("其他", byCategory.drop(6).sumOf { it.cents })
+            } else byCategory,
+            daily = perDay.mapIndexed { index, cents -> DayPoint(index + 1, cents) },
+            topMerchants = topMerchants
+        )
+    }
+
+    /**
+     * 截图 → 离线 OCR 文本。分享进来的图片和"从相册选一张"共用这一条。
+     * 解码失败返回 null，交给界面提示，不抛异常打断收集协程。
+     */
+    suspend fun recognizeScreenshot(context: android.content.Context, uri: android.net.Uri): String? =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val bitmap = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    android.graphics.BitmapFactory.decodeStream(input)
+                }
+            }.getOrNull() ?: return@withContext null
+            try {
+                ocr.recognize(bitmap)
+            } catch (e: Exception) {
+                null
+            } finally {
+                bitmap.recycle()
+            }
+        }
 
     /** 数据库异常现场，界面据此显示提示而不是直接闪退 */
     val dbIssue = DbHealth.issue
