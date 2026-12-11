@@ -773,6 +773,22 @@ fun SettingsScreen(vm: MainViewModel, context: Context) {
     var showExport by remember { mutableStateOf(false) }
     /** 导出/清理的一次性结果提示 */
     var exportInfo by remember { mutableStateOf<String?>(null) }
+    /** 备份恢复：选中的 .zlb 字节 + 结果提示 */
+    var restoreBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var restoreInfo by remember { mutableStateOf<String?>(null) }
+    var restoreBusy by remember { mutableStateOf(false) }
+    val restorePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            val bytes = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull()
+            if (bytes == null || bytes.isEmpty()) {
+                restoreInfo = "读不到这个文件，换一个路径再试（或先保存到「下载」目录）"
+            } else {
+                restoreBytes = bytes
+            }
+        }
+    }
     /** 授权引导弹窗：notification / accessibility */
     var guide by remember { mutableStateOf<String?>(null) }
 
@@ -874,7 +890,17 @@ fun SettingsScreen(vm: MainViewModel, context: Context) {
         PremiumFeatures(premiumVM)
 
         Spacer(Modifier.height(4.dp))
-        TextButton(onClick = { showExport = true }) { Text("导出加密备份") }
+        TextButton(onClick = { showExport = true }) { Text("导出加密备份（.zlb）") }
+        TextButton(onClick = { restorePicker.launch("*/*") }) {
+            Text(if (restoreBusy) "恢复中…" else "从备份恢复（.zlb）")
+        }
+        Text("换机或重装前先「导出」，装好后用「从备份恢复」选回那份 .zlb 文件。密码就是导出时设的那个。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        restoreInfo?.let {
+            Text(it, style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary)
+        }
         TextButton(onClick = {
             val n = premiumVM.clearExports(context)
             exportInfo = if (n > 0) "已清理 $n 个备份文件" else "没有需要清理的备份文件"
@@ -921,6 +947,21 @@ fun SettingsScreen(vm: MainViewModel, context: Context) {
                         .onFailure { exportInfo = "导出失败：${it.message}" }
                 }
                 showExport = false
+            }
+        )
+    }
+    restoreBytes?.let { bytes ->
+        RestoreBackupDialog(
+            onDismiss = { restoreBytes = null },
+            onRestore = { pw ->
+                restoreBusy = true
+                scope.launch {
+                    val result = runCatching { premiumVM.restoreBackup(bytes, pw) }
+                    restoreBusy = false
+                    restoreInfo = result.map { it.describe() }
+                        .getOrElse { "恢复失败：${it.message ?: "无法读取这个备份文件"}" }
+                }
+                restoreBytes = null
             }
         )
     }
@@ -1413,6 +1454,51 @@ fun ExportBackupDialog(onDismiss: () -> Unit, onExport: (String) -> Unit) {
         },
         confirmButton = {
             TextButton(onClick = { onExport(pw1) }, enabled = canExport) { Text("导出") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+}
+
+/**
+ * 恢复加密备份：只需一个密码框。
+ *
+ * 不做"预览条数再确认"这一层：解密本身就要密码，而 GCM 校验失败会明确报
+ * 「密码不对」，比让用户先输密码、再看一个说不清来源的预览更少困惑。
+ */
+@Composable
+fun RestoreBackupDialog(
+    onDismiss: () -> Unit,
+    onRestore: (String) -> Unit
+) {
+    var pw by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("从备份恢复") },
+        text = {
+            Column {
+                Text(
+                    "输入导出这份 .zlb 时设置的密码。恢复只做新增，已有的账目按" +
+                        "「金额+时间+商户+渠道」去重，不会被覆盖或删除。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = pw,
+                    onValueChange = { pw = it },
+                    label = { Text("备份密码") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onRestore(pw) },
+                enabled = pw.isNotBlank()
+            ) { Text("开始恢复") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )

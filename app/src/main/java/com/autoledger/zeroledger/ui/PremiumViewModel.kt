@@ -6,8 +6,10 @@ import com.autoledger.zeroledger.data.db.BudgetLimitEntity
 import com.autoledger.zeroledger.data.db.LedgerDatabase
 import com.autoledger.zeroledger.data.db.SavingsGoalEntity
 import com.autoledger.zeroledger.data.io.BackupCrypto
+import com.autoledger.zeroledger.data.io.BackupRestore
 import com.autoledger.zeroledger.data.io.BillImporter
 import com.autoledger.zeroledger.data.io.ReconcileEngine
+import com.autoledger.zeroledger.data.io.RestoreOutcome
 import com.autoledger.zeroledger.data.io.SecureBackup
 import com.autoledger.zeroledger.data.repository.LedgerRepository
 import com.autoledger.zeroledger.premium.PremiumManager
@@ -30,7 +32,8 @@ class PremiumViewModel @Inject constructor(
     private val importer: BillImporter,
     private val reconciler: ReconcileEngine,
     private val crypto: BackupCrypto,
-    private val repository: LedgerRepository
+    private val repository: LedgerRepository,
+    private val restore: BackupRestore
 ) : ViewModel() {
 
     /** 恒为 true：界面不再需要付费门禁 */
@@ -99,6 +102,16 @@ class PremiumViewModel @Inject constructor(
     suspend fun reconcileFile(bytes: ByteArray, channel: String) = reconciler.reconcileBytes(bytes, channel)
 
     suspend fun exportCsv(): String = crypto.exportCsv(repository.allForExport())
+
+    /**
+     * 从加密备份恢复。
+     *
+     * 导出是单向的会毁掉迁移闭环：debug 包每次 CI 构建签名都不同，覆盖安装会被系统拒绝，
+     * 只能卸载重装，而卸载会删掉加密库。所以恢复入口是迁移的必要条件，不是附加功能。
+     * 重复恢复是安全的：走与账单导入相同的指纹去重。
+     */
+    suspend fun restoreBackup(bytes: ByteArray, password: String): RestoreOutcome =
+        restore.restore(bytes, password)
 
     /**
      * 导出加密备份：CSV 明文只在内存里活一瞬间，落盘的是 PBKDF2 + AES-256-GCM 容器。

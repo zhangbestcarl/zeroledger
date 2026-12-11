@@ -76,8 +76,10 @@ object BillParser {
     // 列名同义词。顺序即优先级，靠前的先匹配
     private val TIME_KEYS = listOf("交易时间", "交易创建时间", "付款时间", "创建时间", "交易日期", "时间")
     private val AMOUNT_KEYS = listOf("金额(元)", "金额", "发生金额", "交易金额", "金额(元)")
-    private val DIRECTION_KEYS = listOf("收/支", "收支", "收付", "借贷标志")
-    private val MERCHANT_KEYS = listOf("交易对方", "商户名称", "对方", "交易对象", "商品名称", "商品")
+    // 「方向」是零账自己导出的列名：不加它，备份 CSV 重新导入时收入/退款会全变支出
+    private val DIRECTION_KEYS = listOf("收/支", "收支", "收付", "借贷标志", "方向")
+    // 「商户」放最后：支付宝账单里还有「商户订单号」，靠前面的「交易对方」先命中才不会串列
+    private val MERCHANT_KEYS = listOf("交易对方", "商户名称", "对方", "交易对象", "商品名称", "商品", "商户")
     private val ID_KEYS = listOf("交易单号", "交易号", "订单号", "商户单号")
     private val STATUS_KEYS = listOf("交易状态", "当前状态", "状态")
     private val PAY_METHOD_KEYS = listOf("支付方式", "付款方式", "收/付款方式", "付款方")

@@ -42,8 +42,8 @@ android {
         applicationId 'com.autoledger.zeroledger'
         minSdk 26
         targetSdk 36
-        versionCode 4
-        versionName '1.1.1'
+        versionCode 5
+        versionName '1.1.2'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         // 全功能免费、完全离线：不再内置任何支付/授权地址
         // play flavor 组件默认禁用，由设置页动态启用；cn flavor 默认启用
