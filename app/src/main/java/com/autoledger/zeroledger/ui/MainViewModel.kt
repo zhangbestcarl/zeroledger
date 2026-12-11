@@ -5,7 +5,9 @@ import androidx.lifecycle.viewModelScope
 import com.autoledger.zeroledger.data.db.DbHealth
 import com.autoledger.zeroledger.data.db.TxDirection
 import com.autoledger.zeroledger.data.db.TransactionEntity
+import com.autoledger.zeroledger.data.parser.ScreenshotOcr
 import com.autoledger.zeroledger.data.prefs.SettingsDataStore
+import com.autoledger.zeroledger.data.repository.IngestResult
 import com.autoledger.zeroledger.data.repository.LedgerRepository
 import com.autoledger.zeroledger.premium.PremiumManager
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -187,6 +189,43 @@ class MainViewModel @Inject constructor(
             }
         }
 
+    // ---------------- 截图 → 可编辑草稿 ----------------
+
+    /**
+     * 图片 → 记账草稿。识别不出文字返回 null，由界面提示换图或手动记。
+     *
+     * 这里刻意**不走规则引擎**：规则引擎要求「渠道锚点 + 强金额」，而支付成功页的
+     * OCR 顺序常是「¥25.00 / 支付成功」（金额在锚点之前），一旦解析失败，
+     * ingest 会把文本塞进 candidates 队列——那个队列没有界面，用户看到的就是
+     * 「识别出来了但补记不了」。改成给出一份可编辑草稿，识别不到金额也让用户补。
+     */
+    suspend fun draftFromScreenshot(
+        context: android.content.Context,
+        uri: android.net.Uri
+    ): ScreenshotOcr.Draft? {
+        val text = recognizeScreenshot(context, uri) ?: return null
+        if (text.isBlank()) return null
+        return ScreenshotOcr.draft(text)
+    }
+
+    /** 粘贴/分享的纯文本也能直接转草稿，给「识别不准时改用手动」留一条路 */
+    fun draftFromText(text: String): ScreenshotOcr.Draft = ScreenshotOcr.draft(text)
+
+    /**
+     * 草稿确认：金额已被用户核对，直接写账，不再回头过规则引擎。
+     * 复用 manualAdd 的写入路径，从而共享去重/审计，且 status 直接是 CONFIRMED。
+     */
+    fun confirmScreenshotDraft(
+        amountCents: Long,
+        merchant: String,
+        direction: String,
+        channel: String,
+        category: String
+    ) = write("screenshotAdd") {
+        repository.manualAdd(amountCents, direction, merchant, channel, category)
+        _message.emit("已从截图补记 1 笔")
+    }
+
     /** 数据库异常现场，界面据此显示提示而不是直接闪退 */
     val dbIssue = DbHealth.issue
     val probeReport = DbHealth.probeReport
@@ -238,8 +277,15 @@ class MainViewModel @Inject constructor(
 
     suspend fun search(q: String) = repository.search(q)
 
+    /**
+     * 分享/粘贴文本入库。
+     *
+     * 识别失败时必须**明确告诉用户**：规则引擎失败只是往 candidates 队列插一行，
+     * 而那个队列在界面上不可见，用户会以为「点了没反应」。所以这里按结果回不同提示，
+     * 并把「改用截图补记 / 手动记一笔」指出来。
+     */
     fun parseShared(text: String) = write("parseShared") {
-        repository.ingest(
+        val result = repository.ingest(
             com.autoledger.zeroledger.data.parser.RawCapture(
                 source = com.autoledger.zeroledger.data.db.CaptureSource.MANUAL,
                 channel = com.autoledger.zeroledger.data.db.TxChannel.ALIPAY,
@@ -248,7 +294,13 @@ class MainViewModel @Inject constructor(
                 capturedAt = System.currentTimeMillis()
             )
         )
-        _message.emit("已尝试解析分享内容")
+        val hint = when (result) {
+            is IngestResult.Inserted ->
+                if (result.status == "PENDING") "已识别，去「流水」确认这笔" else "已记账"
+            is IngestResult.Merged -> "这笔账上已有，已合并"
+            IngestResult.Candidate -> "没认出金额，请点「从截图识别记账」或手动记一笔"
+        }
+        _message.emit(hint)
     }
 
     fun setPrivacyAccepted(v: Boolean) {

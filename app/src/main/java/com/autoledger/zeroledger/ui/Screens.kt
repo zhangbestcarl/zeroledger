@@ -48,6 +48,8 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -62,6 +64,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,6 +77,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.autoledger.zeroledger.data.io.BillParser
 import com.autoledger.zeroledger.data.parser.CategoryGuesser
+import com.autoledger.zeroledger.data.parser.ScreenshotOcr
 import com.autoledger.zeroledger.data.io.SecureBackup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
@@ -110,7 +114,13 @@ fun AppNavigation(
     val vm: MainViewModel = hiltViewModel()
     var tab by remember { mutableStateOf(0) }
     val context = LocalContext.current
-    var shareText by remember { mutableStateOf<String?>(null) }
+    // 所有写操作的反馈都走 Snackbar。之前 ViewModel 只 emit、界面没人收，
+    // 于是「点了没反应」——这也是用户觉得截图补记不生效的一个原因。
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
+    // 识别的结果先变成可编辑草稿，用户确认后才写账；不再把原文丢给规则引擎静默处理
+    var shareDraft by remember { mutableStateOf<ScreenshotOcr.Draft?>(null) }
+    var shareRaw by remember { mutableStateOf("") }
     // 每次磁贴/小组件触发快速记账就 +1，TodayScreen 以它为 key 打开对话框
     var quickAddKey by remember { mutableIntStateOf(0) }
     val appSettings by vm.appSettings.collectAsState()
@@ -119,19 +129,28 @@ fun AppNavigation(
     // 用 key 监听而不是初始化值，保证重复分享同一段文本也能再次弹窗。
     LaunchedEffect(requestId) {
         if (requestId == 0L) return@LaunchedEffect
-        if (!initialShareText.isNullOrBlank()) shareText = initialShareText
+        if (!initialShareText.isNullOrBlank()) {
+            tab = 0
+            shareRaw = initialShareText
+            shareDraft = ScreenshotOcr.draft(initialShareText)
+        }
         if (initialQuickAdd) {
             tab = 0
             quickAddKey += 1
         }
-        // 其他应用分享截图进来：先离线 OCR，再走与文本分享完全相同的确认入库流程。
+        // 其他应用分享截图进来：先离线 OCR，再预填表单；OCR 全空也要给出可点的手动入口。
         // 之前 manifest 声明了 image/* 但代码只读 EXTRA_TEXT，所以截图分享进来毫无反应。
         if (!initialImageUri.isNullOrBlank()) {
             tab = 0
             val uri = runCatching { android.net.Uri.parse(initialImageUri) }.getOrNull()
             if (uri != null) {
                 val text = vm.recognizeScreenshot(context, uri)
-                if (!text.isNullOrBlank()) shareText = text
+                if (!text.isNullOrBlank()) {
+                    shareRaw = text
+                    shareDraft = ScreenshotOcr.draft(text)
+                } else {
+                    snackbar.showSnackbar("截图里没读到文字，换一张截图或手动记一笔")
+                }
             }
         }
     }
@@ -150,6 +169,7 @@ fun AppNavigation(
 
     Scaffold(
         topBar = { TopAppBar(title = { Text("零账 · 自动记账") }) },
+        snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             val items = listOf(
                 Triple("今日", Icons.Default.Home, 0),
@@ -192,15 +212,15 @@ fun AppNavigation(
             }
         }
     }
-    shareText?.let { text ->
-        AlertDialog(
-            onDismissRequest = { shareText = null },
-            title = { Text("识别分享内容") },
-            text = { Text(text.take(300)) },
-            confirmButton = {
-                TextButton(onClick = { vm.parseShared(text); shareText = null }) { Text("解析入库") }
-            },
-            dismissButton = { TextButton(onClick = { shareText = null }) { Text("取消") } }
+    shareDraft?.let { draft ->
+        ScreenshotDraftDialog(
+            draft = draft,
+            rawText = shareRaw,
+            onDismiss = { shareDraft = null },
+            onSave = { cents, merchant, dir, ch, cat ->
+                vm.confirmScreenshotDraft(cents, merchant, dir, ch, cat)
+                shareDraft = null
+            }
         )
     }
 }
@@ -215,9 +235,13 @@ fun TodayScreen(vm: MainViewModel, quickAddKey: Int = 0) {
     var notifGranted by remember { mutableStateOf(isNotificationListenerGranted(context)) }
     var a11yGranted by remember { mutableStateOf(isAccessibilityGranted(context)) }
 
-    // 从截图识别：相册或系统截图里选一张支付成功页，离线 OCR 后走同一解析管道
+    // 从截图识别：相册或系统截图里选一张支付成功页，离线 OCR 后预填记账表单。
+    // 关键改动：识别结果不再直接丢给规则引擎入库，而是先变成可编辑草稿 —— 规则引擎
+    // 一旦解析失败只会写进没有界面的候选队列，用户看到的就是「识别出来但补记不了」。
     val scope = rememberCoroutineScope()
-    var ocrText by remember { mutableStateOf<String?>(null) }
+    var ocrDraft by remember { mutableStateOf<ScreenshotOcr.Draft?>(null) }
+    var ocrRaw by remember { mutableStateOf("") }
+    var ocrError by remember { mutableStateOf<String?>(null) }
     var ocrBusy by remember { mutableStateOf(false) }
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
@@ -225,8 +249,12 @@ fun TodayScreen(vm: MainViewModel, quickAddKey: Int = 0) {
             scope.launch {
                 val text = vm.recognizeScreenshot(context, uri)
                 ocrBusy = false
-                ocrText = text?.takeIf { it.isNotBlank() }
-                    ?: "没有识别到文字，请换一张更清晰的支付成功截图"
+                if (text.isNullOrBlank()) {
+                    ocrError = "这张图里没读到文字。请确认是支付成功页截图，或直接手动记一笔。"
+                } else {
+                    ocrRaw = text
+                    ocrDraft = ScreenshotOcr.draft(text)
+                }
             }
         }
     }
@@ -386,22 +414,27 @@ fun TodayScreen(vm: MainViewModel, quickAddKey: Int = 0) {
         onParse = { text -> vm.parseShared(text) }
     )
 
-    ocrText?.let { text ->
+    ocrDraft?.let { draft ->
+        ScreenshotDraftDialog(
+            draft = draft,
+            rawText = ocrRaw,
+            onDismiss = { ocrDraft = null },
+            onSave = { cents, merchant, dir, ch, cat ->
+                vm.confirmScreenshotDraft(cents, merchant, dir, ch, cat)
+                ocrDraft = null
+            }
+        )
+    }
+
+    ocrError?.let { msg ->
         AlertDialog(
-            onDismissRequest = { ocrText = null },
-            title = { Text("截图识别结果") },
-            text = {
-                Column(modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-                    Text(text.take(500), style = MaterialTheme.typography.bodySmall)
-                }
-            },
+            onDismissRequest = { ocrError = null },
+            title = { Text("这张图没读出文字") },
+            text = { Text(msg) },
             confirmButton = {
-                TextButton(onClick = {
-                    vm.parseShared(text)
-                    ocrText = null
-                }) { Text("解析入库") }
+                TextButton(onClick = { ocrError = null; showAdd = true }) { Text("手动记一笔") }
             },
-            dismissButton = { TextButton(onClick = { ocrText = null }) { Text("取消") } }
+            dismissButton = { TextButton(onClick = { ocrError = null }) { Text("知道了") } }
         )
     }
 }
@@ -949,6 +982,126 @@ private fun ChannelChip(label: String, selected: Boolean, onClick: () -> Unit) {
 
 /** 商户名 → 类别的即时建议；规则与账单导入、截图识别共用 CategoryGuesser，避免三处不一致 */
 private fun guessCategory(merchant: String): String = CategoryGuesser.guess(merchant)
+
+/**
+ * 截图 / 分享识别结果的确认表单。
+ *
+ * 针对「识别出来了但补记不了」这个问题的四个设计点：
+ *  1. 一定弹出表单，哪怕金额识别为空——空金额只禁用保存并给出说明，
+ *     而不是把文本塞进没有界面的候选队列、让用户完全看不到反应；
+ *  2. 金额/商户/类别/收支方向/渠道全部可改，预填值只是猜测；
+ *  3. 保存走 manualAdd（用户核对过的数据），不再回头过规则引擎；
+ *  4. 「查看识别原文」可折叠，识别离谱时能对照 OCR 到底读成了什么。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ScreenshotDraftDialog(
+    draft: ScreenshotOcr.Draft,
+    rawText: String,
+    onDismiss: () -> Unit,
+    onSave: (Long, String, String, String, String) -> Unit
+) {
+    var amount by remember(draft) { mutableStateOf(draft.amountYuan()) }
+    var merchant by remember(draft) {
+        mutableStateOf(if (draft.merchant == ScreenshotOcr.UNKNOWN_MERCHANT) "" else draft.merchant)
+    }
+    var category by remember(draft) { mutableStateOf(draft.category) }
+    var categoryTouched by remember(draft) { mutableStateOf(draft.category != "其他") }
+    var direction by remember(draft) { mutableStateOf(draft.direction) }
+    var channel by remember(draft) { mutableStateOf(draft.channel) }
+    var showRaw by remember { mutableStateOf(false) }
+    val cents = yuanToCents(amount)
+    val valid = cents > 0L
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (draft.hasAmount) "确认这笔账" else "没认出金额，请补一下") },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    if (draft.hasAmount) "以下是识别结果，可直接修改，确认无误再保存。"
+                    else "文字读出来了，但没找到可靠的金额。手动填上金额就能入账。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (draft.hasAmount) MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.error
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = amount,
+                    onValueChange = { amount = it },
+                    label = { Text("金额（元）") },
+                    singleLine = true,
+                    isError = amount.isNotBlank() && !valid,
+                    textStyle = MaterialTheme.typography.headlineSmall,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = merchant,
+                    onValueChange = { text ->
+                        merchant = text
+                        if (!categoryTouched) category = guessCategory(text)
+                    },
+                    label = { Text("商户") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                Text("类别", style = MaterialTheme.typography.labelSmall)
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    QUICK_CATEGORIES.forEach { c ->
+                        OutlinedButton(
+                            onClick = { category = c; categoryTouched = true },
+                            modifier = Modifier.padding(end = 6.dp)
+                        ) {
+                            Text(
+                                if (category == c) "✓ $c" else c,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ChannelChip("支出", direction != "INCOME") { direction = "EXPENSE" }
+                    ChannelChip("收入", direction == "INCOME") { direction = "INCOME" }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ChannelChip("微信", channel == TxChannel.WECHAT) { channel = TxChannel.WECHAT }
+                    ChannelChip("支付宝", channel == TxChannel.ALIPAY) { channel = TxChannel.ALIPAY }
+                    ChannelChip("云闪付", channel == TxChannel.UNIONPAY) { channel = TxChannel.UNIONPAY }
+                }
+                TextButton(onClick = { showRaw = !showRaw }) {
+                    Text(if (showRaw) "收起识别原文" else "查看识别原文")
+                }
+                if (showRaw) {
+                    Text(
+                        rawText.take(800),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = valid,
+                onClick = {
+                    onSave(
+                        cents,
+                        merchant.trim().ifBlank { ScreenshotOcr.UNKNOWN_MERCHANT },
+                        direction, channel, category
+                    )
+                    onDismiss()
+                }
+            ) { Text("保存入账") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
